@@ -90,14 +90,29 @@ fun hasScheduleChanged(
     }
 }
 
+fun isSilentMode(ctx: Context): Boolean {
+    val am = ctx.applicationContext.getSystemService(AudioManager::class.java)
+    return am != null && am.ringerMode != AudioManager.RINGER_MODE_NORMAL
+}
+
+fun stopSoundAlert() {
+    synchronized(playLock) {
+        stopRunnable?.let { stopHandler.removeCallbacks(it) }
+        stopRunnable = null
+        try {
+            activeRingtone?.stop()
+        } catch (_: Exception) {
+        }
+        activeRingtone = null
+    }
+}
+
 // Проигрывает выбранный пользователем (или системный по умолчанию) звук уведомления,
 // учитывая переключатель звука, беззвучный режим и режим «Не беспокоить».
 fun playScheduleChangedSound(ctx: Context) {
     if (!isSoundEnabled(ctx)) return
     val appCtx = ctx.applicationContext
-
-    val am = appCtx.getSystemService(AudioManager::class.java)
-    if (am != null && am.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
+    if (isSilentMode(appCtx)) return
 
     val nm = appCtx.getSystemService(NotificationManager::class.java)
     if (nm != null &&
@@ -107,11 +122,19 @@ fun playScheduleChangedSound(ctx: Context) {
         return
     }
 
-    val primary = resolveSoundUri(soundUriString(appCtx))
+    playSoundUri(appCtx, soundUriString(appCtx))
+}
+
+// Тестовое воспроизведение выбранной в настройках мелодии (даже до нажатия «Сохранить»).
+fun playSoundPreview(ctx: Context, uriStr: String): Boolean =
+    playSoundUri(ctx.applicationContext, uriStr)
+
+private fun playSoundUri(appCtx: Context, uriStr: String): Boolean {
+    val primary = resolveSoundUri(uriStr)
     val fallback = defaultNotificationSoundUri()
     val ringtone = obtainRingtone(appCtx, primary)
         ?: (if (fallback != null && fallback != primary) obtainRingtone(appCtx, fallback) else null)
-        ?: return
+        ?: return false
 
     synchronized(playLock) {
         stopRunnable?.let { stopHandler.removeCallbacks(it) }
@@ -142,8 +165,10 @@ fun playScheduleChangedSound(ctx: Context) {
             }
             stopRunnable = stop
             stopHandler.postDelayed(stop, MAX_SOUND_DURATION_MS)
+            return true
         } catch (_: Exception) {
             activeRingtone = null
+            return false
         }
     }
 }

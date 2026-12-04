@@ -64,6 +64,7 @@ class SettingsActivity : Activity() {
     private lateinit var currentLabel: TextView
     private lateinit var soundSwitch: Switch
     private lateinit var soundPickBtn: Button
+    private lateinit var soundTestBtn: Button
     private lateinit var saveBtn: Button
 
     override fun onCreate(b: Bundle?) {
@@ -174,7 +175,13 @@ class SettingsActivity : Activity() {
         soundToggleRow.addView(soundSwitch)
 
         val soundPickRow = row(root).apply { setPadding(0, 0, 0, 16) }
-        soundPickRow.addView(rowLabel("Мелодия"), weightedBy(1f))
+        soundPickRow.addView(
+            rowLabel("Мелодия").apply { setPadding(0, 0, 12, 0) },
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
         soundPickBtn = Button(this).apply {
             isAllCaps = false
             maxLines = 1
@@ -182,11 +189,26 @@ class SettingsActivity : Activity() {
             setOnClickListener { pickSound() }
         }
         soundPickRow.addView(soundPickBtn, weightedBy(1f))
+        soundTestBtn = Button(this).apply {
+            text = "Тест"
+            isAllCaps = false
+            setOnClickListener { testSound() }
+        }
+        soundPickRow.addView(
+            soundTestBtn,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(4, 4, 0, 4) }
+        )
 
         selectedSoundUri = b?.getString(STATE_SOUND_URI) ?: soundUriString(this)
         val soundEnabled = b?.getBoolean(STATE_SOUND_ENABLED, isSoundEnabled(this)) ?: isSoundEnabled(this)
         soundSwitch.isChecked = soundEnabled
-        soundSwitch.setOnCheckedChangeListener { _, checked -> updateSoundControls(checked) }
+        soundSwitch.setOnCheckedChangeListener { _, checked ->
+            if (!checked) stopSoundAlert()
+            updateSoundControls(checked)
+        }
         updateSoundControls(soundEnabled)
 
         saveBtn = Button(this).apply {
@@ -230,6 +252,11 @@ class SettingsActivity : Activity() {
         renderStatus()
     }
 
+    override fun onStop() {
+        super.onStop()
+        stopSoundAlert()
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_SOUND_ENABLED, soundSwitch.isChecked)
@@ -257,12 +284,26 @@ class SettingsActivity : Activity() {
         }
 
     private fun updateSoundControls(enabled: Boolean) {
+        val alpha = if (enabled) 1f else 0.5f
         soundPickBtn.isEnabled = enabled
-        soundPickBtn.alpha = if (enabled) 1f else 0.5f
+        soundPickBtn.alpha = alpha
         soundPickBtn.text = soundTitle(this, selectedSoundUri)
+        soundTestBtn.isEnabled = enabled
+        soundTestBtn.alpha = alpha
+    }
+
+    private fun testSound() {
+        if (isSilentMode(this)) {
+            toast("Телефон в беззвучном режиме")
+            return
+        }
+        if (!playSoundPreview(this, selectedSoundUri)) {
+            toast("Не удалось воспроизвести звук")
+        }
     }
 
     private fun pickSound() {
+        stopSoundAlert()
         val currentUri = resolveSoundUri(selectedSoundUri)
         val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
             putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION)
