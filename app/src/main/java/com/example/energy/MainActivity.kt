@@ -5,16 +5,17 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import android.widget.Spinner
 import android.widget.TextView
 import kotlin.math.atan2
 import kotlin.math.sqrt
@@ -72,43 +73,27 @@ class DialView(ctx: Context) : View(ctx) {
 class MainActivity : Activity() {
     private lateinit var dial: DialView
     private lateinit var hint: TextView
-    private lateinit var profileRow: LinearLayout
-    private lateinit var profileSp: Spinner
-    private var profiles: List<AddressProfile> = emptyList()
-    private var suppressProfileEvent = false
+    private lateinit var profileBar: LinearLayout
     private var appliedDark = false
 
     override fun onCreate(b: Bundle?) {
         appliedDark = applyAppTheme(this)
         super.onCreate(b)
 
-        profileRow = LinearLayout(this).apply {
+        profileBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(32, 16, 32, 0)
+            setPadding(dp(12), dp(10), dp(12), dp(4))
         }
-        profileRow.addView(TextView(this).apply {
-            text = "Профиль:"
-            textSize = 14f
-            setPadding(0, 0, 16, 0)
-        })
-        profileSp = Spinner(this)
-        profileSp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                if (suppressProfileEvent) return
-                val selected = profiles.getOrNull(pos) ?: return
-                if (selected.id == activeProfile(this@MainActivity).id) return
-                switchProfile(selected)
-            }
-
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        val profileScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(profileBar)
         }
-        profileRow.addView(profileSp, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
         dial = DialView(this).apply { onSlot = { showSlot(it) } }
         hint = TextView(this).apply {
             textSize = 14f
-            setPadding(32, 16, 32, 12)
+            setPadding(dp(14), dp(6), dp(14), dp(8))
         }
 
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -122,7 +107,10 @@ class MainActivity : Activity() {
         )
 
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(profileRow)
+        root.addView(
+            profileScroll,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
         root.addView(hint)
         root.addView(dial, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(row)
@@ -138,9 +126,73 @@ class MainActivity : Activity() {
         reload()
     }
 
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
     private fun button(label: String, action: () -> Unit) = Button(this).apply {
         text = label
         setOnClickListener { action() }
+    }
+
+    private fun pill(label: String, active: Boolean, dark: Boolean, onClick: () -> Unit): TextView {
+        val bg = GradientDrawable().apply {
+            cornerRadius = dp(18).toFloat()
+            when {
+                active -> setColor(0xFF1565C0.toInt())
+                dark -> {
+                    setColor(0xFF2C2C2C.toInt())
+                    setStroke(dp(1).coerceAtLeast(1), 0xFF555555.toInt())
+                }
+                else -> {
+                    setColor(0xFFE8E8E8.toInt())
+                    setStroke(dp(1).coerceAtLeast(1), 0xFFBDBDBD.toInt())
+                }
+            }
+        }
+        return TextView(this).apply {
+            text = label
+            textSize = 14f
+            gravity = Gravity.CENTER
+            minHeight = dp(36)
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            setTextColor(
+                when {
+                    active -> Color.WHITE
+                    dark -> 0xFFEEEEEE.toInt()
+                    else -> 0xFF212121.toInt()
+                }
+            )
+            setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
+            background = bg
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun renderProfileBar(profiles: List<AddressProfile>, active: AddressProfile, dark: Boolean) {
+        profileBar.removeAllViews()
+        val gap = dp(8)
+        profiles.forEach { prof ->
+            val isActive = prof.id == active.id
+            val view = pill(prof.displayName(), isActive, dark) {
+                if (!isActive) switchProfile(prof)
+            }
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, gap, 0) }
+            profileBar.addView(view, lp)
+        }
+        val addBtn = pill("+", active = false, dark = dark) {
+            startActivity(
+                Intent(this, SettingsActivity::class.java)
+                    .putExtra(EXTRA_NEW_PROFILE, true)
+            )
+        }.apply { contentDescription = "Добавить профиль" }
+        profileBar.addView(
+            addBtn,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
     }
 
     private fun switchProfile(selected: AddressProfile) {
@@ -167,22 +219,10 @@ class MainActivity : Activity() {
     }
 
     private fun reload() {
-        profiles = loadProfiles(this)
+        val profiles = loadProfiles(this)
         val p = activeProfile(this)
-        if (profiles.size > 1) {
-            profileRow.visibility = View.VISIBLE
-            suppressProfileEvent = true
-            profileSp.adapter = ArrayAdapter(
-                this,
-                android.R.layout.simple_spinner_dropdown_item,
-                profiles.map { it.displayName() }
-            )
-            val idx = profiles.indexOfFirst { it.id == p.id }.coerceAtLeast(0)
-            profileSp.setSelection(idx, false)
-            suppressProfileEvent = false
-        } else {
-            profileRow.visibility = View.GONE
-        }
+        val dark = isDarkTheme(this, p.theme)
+        renderProfileBar(profiles, p, dark)
 
         val now = System.currentTimeMillis()
         val day = currentDay(loadDays(this), now)
@@ -193,7 +233,7 @@ class MainActivity : Activity() {
         dial.emergency = currentEmergency(this, now, p.houseId)
         dial.info = infoLines(this, p)
         dial.mode12 = p.mode12
-        dial.dark = isDarkTheme(this, p.theme)
+        dial.dark = dark
         dial.invalidate()
         hint.text = when {
             day == null -> "Нет данных на сегодня. Нажмите «Обновить»."

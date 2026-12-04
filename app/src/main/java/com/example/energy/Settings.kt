@@ -20,6 +20,8 @@ import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 
+const val EXTRA_NEW_PROFILE = "new_profile"
+
 // Экран настроек: обновление приложения, управление профилями адресов,
 // тема оформления, интервал обновления, шкала 24/12 ч и адрес выбранного профиля.
 class SettingsActivity : Activity() {
@@ -179,7 +181,11 @@ class SettingsActivity : Activity() {
         renderStatus()
         refreshProfileSpinner()
         bindProfileToForm(editing)
-        loadAddressForEditing(editing)
+        if (b == null && intent.getBooleanExtra(EXTRA_NEW_PROFILE, false)) {
+            startNewProfile()
+        } else {
+            loadAddressForEditing(editing)
+        }
     }
 
     override fun onResume() {
