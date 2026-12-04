@@ -14,23 +14,21 @@ import java.net.URL
 import java.time.Instant
 
 const val SLOTS = 48                       // получасы в сутках
-const val SLOT_MS = 30 * 60_000L
 const val TYPE_GPV = 3                     // справочник ГПВ
 const val TYPE_GAV = 1                     // справочник ГАВ (20 позиций)
-const val TYPE_SGAV = 2                    // справочник СГАВ (3 позиции)
+const val CATCHUP_WORK = "energy_catchup"
 private const val API_SCHEDULE = "https://off.energy.mk.ua/api/v2/schedule/active"
-private const val API_QUEUES = "https://off.energy.mk.ua/api/outage-queue/by-type/%d"
 
 enum class PowerStatus { POWER_ON, POSSIBLE, OUTAGE }
-
-class Queue(val id: Int, val name: String)
 
 class Day(val fromMs: Long, val toMs: Long, private val byQueue: Map<Int, Array<PowerStatus>>) {
     fun statusAt(queueId: Int, slot: Int): PowerStatus =
         byQueue[queueId]?.get(slot) ?: PowerStatus.POWER_ON   // нет записи = свет есть
 
-    fun slotAt(nowMs: Long): Int =
-        ((nowMs - fromMs) / SLOT_MS).toInt().coerceIn(0, SLOTS - 1)
+    fun slotAt(nowMs: Long): Int {
+        val z = Instant.ofEpochMilli(nowMs).atZone(KYIV)
+        return (z.hour * 2 + z.minute / 30).coerceIn(0, SLOTS - 1)
+    }
 }
 
 fun prefs(ctx: Context) = ctx.getSharedPreferences("energy", Context.MODE_PRIVATE)
@@ -59,10 +57,11 @@ fun parseDays(json: String): List<Day> {
                 "PROBABLY_OFF" -> PowerStatus.POSSIBLE
                 else -> continue
             }
+            val slot = s.getInt("time_series_id") - 1
+            if (slot !in 0 until SLOTS) continue
             val arr = byQueue.getOrPut(s.getInt("outage_queue_id")) {
                 Array(SLOTS) { PowerStatus.POWER_ON }
             }
-            val slot = s.getInt("time_series_id") - 1
             if (st.ordinal > arr[slot].ordinal) arr[slot] = st
         }
         Day(
@@ -71,14 +70,6 @@ fun parseDays(json: String): List<Day> {
             byQueue
         )
     }
-}
-
-fun fetchQueues(type: Int): List<Queue> {
-    val arr = JSONArray(httpGet(API_QUEUES.format(type)))
-    return (0 until arr.length())
-        .map { arr.getJSONObject(it) }
-        .filter { it.getInt("deleted") == 0 }
-        .map { Queue(it.getInt("id"), it.getString("name")) }
 }
 
 // Есть ли сейчас сеть с выходом в интернет (VALIDATED не требуем)
@@ -94,7 +85,7 @@ fun refreshWhenOnline(ctx: Context) {
         .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
         .build()
     WorkManager.getInstance(ctx)
-        .enqueueUniqueWork("energy_catchup", ExistingWorkPolicy.KEEP, req)
+        .enqueueUniqueWork(CATCHUP_WORK, ExistingWorkPolicy.KEEP, req)
 }
 
 // Несколько попыток подряд. Возвращает true, если данные получены.

@@ -1,65 +1,65 @@
 package com.example.energy
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.AutoCompleteTextView
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 
-// gpvName нужен только для показа в диалоге отрезка; сравнение идёт по gpvId
-class Settings(
-    val gpvId: Int,
-    val gpvName: String,
-    val gavId: Int,
-    val sgavId: Int,
-    val intervalMin: Int
-)
-
-// Вид шкалы: false — 24 часа, true — 12 часов
-fun is12h(ctx: Context): Boolean = prefs(ctx).getBoolean("mode12", false)
-
-fun loadSettings(ctx: Context): Settings {
-    val p = prefs(ctx)
-    return Settings(
-        gpvId = p.getInt("gpv", -1),
-        gpvName = p.getString("gpv_name", "") ?: "",
-        gavId = p.getInt("gav", -1),
-        sgavId = -1,                       // СГАВ не выбирается, см. SGAV_IDS
-        intervalMin = p.getInt("interval", 15).coerceAtLeast(15)
-    )
-}
-
-// Один экран настроек: обновление приложения, интервал и адрес.
-// ГПВ и ГАВ определяются по адресу и только показываются на циферблате.
+// Экран настроек: обновление приложения, управление профилями адресов,
+// тема оформления, интервал обновления, шкала 24/12 ч и адрес выбранного профиля.
 class SettingsActivity : Activity() {
     private val intervals = listOf(15, 30, 60)
+    private val themeModes = ThemeMode.values().toList()
     private val nameItems = HashMap<AutoCompleteTextView, List<Named>>()
+
+    private var profiles: List<AddressProfile> = emptyList()
+    private lateinit var editing: AddressProfile
+    private var isNewProfile = false
+    private var cachedCities: List<Named>? = null
     private var loadedCity = -1
     private var loadedStreet = -1
+    private var addressLoaded = false
+    private var addressReqId = 0
+    private var saving = false
+    private var appliedDark = false
 
     private lateinit var status: TextView
     private lateinit var checkBtn: Button
     private lateinit var updateBtn: Button
+    private lateinit var profileSp: Spinner
+    private lateinit var addProfileBtn: Button
+    private lateinit var deleteProfileBtn: Button
+    private lateinit var profileNameInput: EditText
+    private lateinit var themeSp: Spinner
     private lateinit var intervalSp: Spinner
     private lateinit var modeSp: Spinner
     private lateinit var citySearch: AutoCompleteTextView
     private lateinit var streetSearch: AutoCompleteTextView
     private lateinit var houseSearch: AutoCompleteTextView
     private lateinit var currentLabel: TextView
+    private lateinit var saveBtn: Button
 
     override fun onCreate(b: Bundle?) {
+        appliedDark = applyAppTheme(this)
         super.onCreate(b)
-        val s = loadSettings(this)
+
+        profiles = loadProfiles(this)
+        editing = activeProfile(this)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -81,28 +81,62 @@ class SettingsActivity : Activity() {
         btnRow.addView(checkBtn, weightedBy(1f))
         btnRow.addView(updateBtn, weightedBy(1f))
 
-        val intRow = row(root)
-        intRow.addView(TextView(this).apply {
-            text = "Обновлять каждые, мин"
+        root.addView(sectionLabel("Профиль адреса"))
+
+        profileSp = Spinner(this)
+        profileSp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                if (isNewProfile && pos == profiles.size) return
+                val selected = profiles.getOrNull(pos) ?: return
+                if (!isNewProfile && selected.id == editing.id) return
+                selectExistingProfile(selected)
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        root.addView(profileSp, matchWrap())
+
+        val profBtns = row(root)
+        addProfileBtn = Button(this).apply {
+            text = "+ Новый"
+            setOnClickListener { startNewProfile() }
+        }
+        deleteProfileBtn = Button(this).apply {
+            text = "Удалить"
+            setOnClickListener { confirmDeleteProfile() }
+        }
+        profBtns.addView(addProfileBtn, weightedBy(1f))
+        profBtns.addView(deleteProfileBtn, weightedBy(1f))
+
+        profileNameInput = EditText(this).apply {
+            hint = "Название профиля (напр. Дом, Работа)"
+            setSingleLine(true)
             textSize = 14f
-        }, weightedBy(1f))
+        }
+        root.addView(profileNameInput, matchWrap())
+
+        val themeRow = row(root)
+        themeRow.addView(rowLabel("Тема"), weightedBy(1f))
+        themeSp = Spinner(this)
+        themeSp.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item, themeModes.map { it.label }
+        )
+        themeRow.addView(themeSp, weightedBy(1f))
+
+        val intRow = row(root)
+        intRow.addView(rowLabel("Обновлять каждые, мин"), weightedBy(1f))
         intervalSp = Spinner(this)
         intervalSp.adapter = ArrayAdapter(
             this, android.R.layout.simple_spinner_dropdown_item, intervals.map { it.toString() }
         )
-        intervalSp.setSelection(intervals.indexOf(s.intervalMin).coerceAtLeast(0))
         intRow.addView(intervalSp, weightedBy(1f))
 
         val modeRow = row(root)
-        modeRow.addView(TextView(this).apply {
-            text = "Шкала"
-            textSize = 14f
-        }, weightedBy(1f))
+        modeRow.addView(rowLabel("Шкала"), weightedBy(1f))
         modeSp = Spinner(this)
         modeSp.adapter = ArrayAdapter(
             this, android.R.layout.simple_spinner_dropdown_item, listOf("24 часа", "12 часов")
         )
-        modeSp.setSelection(if (is12h(this)) 1 else 0)
         modeRow.addView(modeSp, weightedBy(1f))
 
         citySearch = search("Населённый пункт")
@@ -120,16 +154,18 @@ class SettingsActivity : Activity() {
         }
         root.addView(currentLabel)
 
-        root.addView(Button(this).apply {
+        saveBtn = Button(this).apply {
             text = "Сохранить"
             setOnClickListener { save() }
-        })
+        }
+        root.addView(saveBtn, matchWrap())
 
         setContentView(ScrollView(this).apply { addView(root) })
 
         onSelect(citySearch) { n ->
             if (n.id != loadedCity) {
                 loadedCity = n.id
+                loadedStreet = -1
                 loadStreets(n.id)
             }
         }
@@ -141,17 +177,37 @@ class SettingsActivity : Activity() {
         }
 
         renderStatus()
-        renderCurrent()
-        loadAddress()
+        refreshProfileSpinner()
+        bindProfileToForm(editing)
+        loadAddressForEditing(editing)
     }
 
     override fun onResume() {
         super.onResume()
+        if (isDarkTheme(this) != appliedDark) {
+            recreate()
+            return
+        }
         renderStatus()
     }
 
+    private fun sectionLabel(title: String) = TextView(this).apply {
+        text = title
+        textSize = 14f
+        setPadding(0, 18, 0, 4)
+    }
+
+    private fun rowLabel(title: String) = TextView(this).apply {
+        text = title
+        textSize = 14f
+        gravity = Gravity.CENTER_VERTICAL
+    }
+
     private fun row(root: LinearLayout): LinearLayout {
-        val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val r = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         root.addView(r, matchWrap())
         return r
     }
@@ -160,9 +216,10 @@ class SettingsActivity : Activity() {
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
     )
 
-    private fun weightedBy(w: Float) = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, w).apply {
-        setMargins(4, 4, 4, 4)
-    }
+    private fun weightedBy(w: Float) =
+        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, w).apply {
+            setMargins(4, 4, 4, 4)
+        }
 
     // Подпись поля — подсказка внутри самого поля, чтобы экономить высоту
     private fun search(h: String): AutoCompleteTextView = AutoCompleteTextView(this).apply {
@@ -173,7 +230,92 @@ class SettingsActivity : Activity() {
     }
 
     private fun toast(msg: String) {
-        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        if (!isFinishing && !isDestroyed) {
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun refreshProfileSpinner() {
+        val labels = profiles.map { it.displayName() }.toMutableList()
+        val selectedIndex = if (isNewProfile) {
+            labels.add("Новый профиль")
+            labels.lastIndex
+        } else {
+            profiles.indexOfFirst { it.id == editing.id }.coerceAtLeast(0)
+        }
+        profileSp.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item, labels
+        )
+        profileSp.setSelection(selectedIndex, false)
+        deleteProfileBtn.isEnabled = isNewProfile || profiles.size > 1
+    }
+
+    private fun bindProfileToForm(p: AddressProfile) {
+        profileNameInput.setText(p.name)
+        themeSp.setSelection(themeModes.indexOf(p.theme).coerceAtLeast(0))
+        intervalSp.setSelection(intervals.indexOf(p.intervalMin).coerceAtLeast(0))
+        modeSp.setSelection(if (p.mode12) 1 else 0)
+        renderCurrent(p)
+        deleteProfileBtn.isEnabled = isNewProfile || profiles.size > 1
+    }
+
+    private fun selectExistingProfile(selected: AddressProfile) {
+        val wasNew = isNewProfile
+        isNewProfile = false
+        editing = selected
+        if (wasNew) refreshProfileSpinner()
+        bindProfileToForm(editing)
+        loadAddressForEditing(editing)
+    }
+
+    private fun startNewProfile() {
+        editing = newEmptyProfile(editing)
+        isNewProfile = true
+        refreshProfileSpinner()
+        bindProfileToForm(editing)
+        loadedCity = -1
+        loadedStreet = -1
+        addressReqId++
+        val cities = cachedCities
+        if (cities != null) {
+            addressLoaded = true
+            fillSearch(citySearch, cities, -1)
+            fillSearch(streetSearch, emptyList(), -1)
+            fillSearch(houseSearch, emptyList(), -1)
+        } else {
+            loadAddressForEditing(editing)
+        }
+        profileNameInput.requestFocus()
+    }
+
+    private fun confirmDeleteProfile() {
+        if (isNewProfile) {
+            selectExistingProfile(activeProfile(this))
+            return
+        }
+        if (profiles.size <= 1) return
+        val target = editing
+        AlertDialog.Builder(this)
+            .setTitle("Удалить профиль?")
+            .setMessage("Профиль «${target.displayName()}» будет удалён.")
+            .setPositiveButton("Удалить") { _, _ ->
+                val next = deleteProfile(this, target.id)
+                profiles = loadProfiles(this)
+                editing = next
+                isNewProfile = false
+                refreshProfileSpinner()
+                bindProfileToForm(editing)
+                loadAddressForEditing(editing)
+                schedule(this)
+                updateAll(this)
+                Thread {
+                    refreshEmergency(applicationContext, next.houseId)
+                    updateAll(applicationContext)
+                }.start()
+                toast("Профиль удалён")
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
     }
 
     private fun renderStatus() {
@@ -188,63 +330,81 @@ class SettingsActivity : Activity() {
         updateBtn.isEnabled = remote > local
     }
 
-    private fun renderCurrent() {
-        val p = prefs(this)
-        val addr = p.getString("house_label", "") ?: ""
-        if (addr.isEmpty()) {
+    private fun renderCurrent(p: AddressProfile) {
+        if (p.houseLabel.isEmpty()) {
             currentLabel.text = "Адрес не выбран: ГПВ и ГАВ не определены"
         } else {
-            val gpv = (p.getString("gpv_name", "") ?: "").ifEmpty { "—" }
-            val gav = (p.getString("gav_name", "") ?: "").ifEmpty { "—" }
-            currentLabel.text = "Адрес: $addr\nГПВ $gpv · ГАВ $gav"
+            val gpv = p.gpvName.ifEmpty { "—" }
+            val gav = p.gavName.ifEmpty { "—" }
+            currentLabel.text = "Адрес: ${p.houseLabel}\nГПВ $gpv · ГАВ $gav"
         }
     }
 
-    // Сохранённый адрес: город → улица → дом
-    private fun loadAddress() {
-        val p = prefs(this)
-        val savedCity = p.getInt("city_id", -1)
-        val savedStreet = p.getInt("street_id", -1)
-        val savedHouse = p.getInt("house_id", -1)
+    // Сохранённый адрес выбранного профиля: город → улица → дом
+    private fun loadAddressForEditing(p: AddressProfile) {
+        val savedCity = p.cityId
+        val savedStreet = p.streetId
+        val savedHouse = p.houseId
         loadedCity = savedCity
         loadedStreet = savedStreet
+        addressLoaded = false
+        val reqId = ++addressReqId
+        val existingCities = cachedCities
         Thread {
             try {
-                val cities = fetchCities()
+                val cities = existingCities ?: fetchCities()
                 val streets = if (savedCity >= 0) fetchStreets(savedCity) else emptyList()
                 val houses = if (savedStreet >= 0) fetchHouses(savedStreet) else emptyList()
                 runOnUiThread {
+                    if (isFinishing || isDestroyed || reqId != addressReqId) return@runOnUiThread
+                    cachedCities = cities
+                    addressLoaded = true
                     fillSearch(citySearch, cities, savedCity)
                     fillSearch(streetSearch, streets, savedStreet)
                     fillSearch(houseSearch, houses, savedHouse)
                 }
-            } catch (e: Exception) {
-                runOnUiThread { toast("Не удалось загрузить адреса") }
+            } catch (_: Exception) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || reqId != addressReqId) return@runOnUiThread
+                    toast("Не удалось загрузить адреса")
+                }
             }
         }.start()
     }
 
     private fun loadStreets(cityId: Int) {
+        val reqId = ++addressReqId
         Thread {
             try {
                 val streets = fetchStreets(cityId)
                 runOnUiThread {
+                    if (isFinishing || isDestroyed || reqId != addressReqId) return@runOnUiThread
                     fillSearch(houseSearch, emptyList(), -1)
                     fillSearch(streetSearch, streets, -1)
                 }
-            } catch (e: Exception) {
-                runOnUiThread { toast("Не удалось загрузить улицы") }
+            } catch (_: Exception) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || reqId != addressReqId) return@runOnUiThread
+                    toast("Не удалось загрузить улицы")
+                }
             }
         }.start()
     }
 
     private fun loadHouses(streetId: Int) {
+        val reqId = ++addressReqId
         Thread {
             try {
                 val houses = fetchHouses(streetId)
-                runOnUiThread { fillSearch(houseSearch, houses, -1) }
-            } catch (e: Exception) {
-                runOnUiThread { toast("Не удалось загрузить дома") }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || reqId != addressReqId) return@runOnUiThread
+                    fillSearch(houseSearch, houses, -1)
+                }
+            } catch (_: Exception) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || reqId != addressReqId) return@runOnUiThread
+                    toast("Не удалось загрузить дома")
+                }
             }
         }.start()
     }
@@ -280,8 +440,9 @@ class SettingsActivity : Activity() {
     private fun checkNow() {
         status.text = "Проверяю…"
         Thread {
-            val ok = checkForUpdate(this) != null
+            val ok = checkForUpdate(applicationContext) != null
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 if (!ok) toast("Не удалось проверить обновления")
                 renderStatus()
             }
@@ -299,17 +460,19 @@ class SettingsActivity : Activity() {
         status.text = "Загрузка обновления…"
         Thread {
             try {
-                val uri = downloadApk(this, url)
+                val uri = downloadApk(applicationContext, url)
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     try {
                         startActivity(installIntent(uri))
-                    } catch (e: ActivityNotFoundException) {
+                    } catch (_: ActivityNotFoundException) {
                         toast("Нет приложения для установки APK")
                     }
                     renderStatus()
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     toast("Не удалось загрузить обновление")
                     renderStatus()
                 }
@@ -318,74 +481,122 @@ class SettingsActivity : Activity() {
     }
 
     private fun save() {
-        val p = prefs(this)
-        p.edit().putBoolean("mode12", modeSp.selectedItemPosition == 1).apply()
+        if (saving) return
+
+        val profileName = profileNameInput.text.toString().trim()
+        val theme = themeModes[themeSp.selectedItemPosition]
+        val intervalMin = intervals[intervalSp.selectedItemPosition]
+        val mode12 = modeSp.selectedItemPosition == 1
+        val city = chosen(citySearch)
         val street = chosen(streetSearch)
         val house = chosen(houseSearch)
-        val intervalMin = intervals[intervalSp.selectedItemPosition]
 
-        // Дом не выбран — адрес и аварии сбрасываются, интервал сохраняется
-        if (house == null) {
-            p.edit()
-                .putInt("interval", intervalMin)
-                .putInt("city_id", -1)
-                .putInt("street_id", -1)
-                .putInt("house_id", -1)
-                .putString("house_label", "")
-                .putInt("gpv", -1).putString("gpv_name", "")
-                .putInt("gav", -1).putString("gav_name", "")
-                .putLong("em_finish", 0L)
-                .apply()
-            finishSave()
+        // Если справочники ещё не загрузились (например, нет сети) — сохраняем настройки профиля, не затирая старый адрес
+        if (!addressLoaded && editing.houseId >= 0) {
+            val updated = editing.copy(
+                name = profileName,
+                intervalMin = intervalMin,
+                mode12 = mode12,
+                theme = theme
+            )
+            upsertProfile(this, updated, makeActive = true)
+            finishSave(updated)
             return
         }
 
-        // ГПВ и ГАВ запрашиваем только при смене дома
-        val changed = house.id != p.getInt("house_id", -1)
-        val cityId = chosen(citySearch)?.id ?: -1
+        // Дом не выбран — адрес сбрасывается, остальные настройки профиля сохраняются
+        if (house == null) {
+            val updated = editing.copy(
+                name = profileName,
+                cityId = -1,
+                streetId = -1,
+                houseId = -1,
+                houseLabel = "",
+                gpvId = -1,
+                gpvName = "",
+                gavId = -1,
+                gavName = "",
+                intervalMin = intervalMin,
+                mode12 = mode12,
+                theme = theme
+            )
+            upsertProfile(this, updated, makeActive = true)
+            finishSave(updated)
+            return
+        }
+
+        val changedHouse = house.id != editing.houseId
+        val cityId = city?.id ?: -1
         val streetId = street?.id ?: -1
         val label = if (street != null) "${street.name}, ${house.name}" else house.name
 
+        if (!changedHouse) {
+            val updated = editing.copy(
+                name = profileName,
+                cityId = cityId,
+                streetId = streetId,
+                houseId = house.id,
+                houseLabel = label,
+                intervalMin = intervalMin,
+                mode12 = mode12,
+                theme = theme
+            )
+            upsertProfile(this, updated, makeActive = true)
+            finishSave(updated)
+            return
+        }
+
+        saving = true
+        saveBtn.isEnabled = false
+        saveBtn.text = "Сохраняю…"
+
         Thread {
-            val q: AddressQueues? = if (changed) {
-                try {
-                    fetchAddressQueues(house.id)
-                } catch (e: Exception) {
-                    null
-                }
-            } else {
+            val q: AddressQueues? = try {
+                fetchAddressQueues(house.id)
+            } catch (_: Exception) {
                 null
             }
             runOnUiThread {
-                if (changed && q == null) {
-                    // Не сохраняем новый адрес без ГПВ: остаёмся на экране, можно повторить
-                    p.edit().putInt("interval", intervalMin).apply()
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                saving = false
+                saveBtn.isEnabled = true
+                saveBtn.text = "Сохранить"
+
+                if (q == null) {
                     toast("Не удалось определить ГПВ по адресу, нажмите «Сохранить» ещё раз")
                 } else {
-                    val edit = p.edit()
-                        .putInt("interval", intervalMin)
-                        .putInt("city_id", cityId)
-                        .putInt("street_id", streetId)
-                        .putInt("house_id", house.id)
-                        .putString("house_label", label)
-                    if (changed && q != null) {
-                        edit.putInt("gpv", q.gpvId ?: -1)
-                            .putString("gpv_name", q.gpvName ?: "")
-                            .putInt("gav", q.gavId ?: -1)
-                            .putString("gav_name", q.gavName ?: "")
-                    }
-                    edit.apply()
-                    finishSave()
+                    val updated = editing.copy(
+                        name = profileName,
+                        cityId = cityId,
+                        streetId = streetId,
+                        houseId = house.id,
+                        houseLabel = label,
+                        gpvId = q.gpvId ?: -1,
+                        gpvName = q.gpvName ?: "",
+                        gavId = q.gavId ?: -1,
+                        gavName = q.gavName ?: "",
+                        intervalMin = intervalMin,
+                        mode12 = mode12,
+                        theme = theme
+                    )
+                    upsertProfile(this, updated, makeActive = true)
+                    finishSave(updated)
                 }
             }
         }.start()
     }
 
-    private fun finishSave() {
+    private fun finishSave(saved: AddressProfile) {
         schedule(this)
+        updateAll(this)
+        val appCtx = applicationContext
         Thread {
-            refreshEmergency(applicationContext)
-            updateAll(applicationContext)
+            if (fetchedAt(appCtx) == 0L) {
+                refreshSchedule(appCtx)
+            } else {
+                refreshEmergency(appCtx, saved.houseId)
+            }
+            updateAll(appCtx)
         }.start()
         finish()
     }

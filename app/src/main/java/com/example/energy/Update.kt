@@ -18,7 +18,7 @@ import java.net.URL
 import java.util.concurrent.TimeUnit
 
 private const val RELEASE_API = "https://api.github.com/repos/AlexandrVK/energy-widget/releases/latest"
-private const val UPDATE_WORK = "energy_update"
+const val UPDATE_WORK = "energy_update"
 
 class ReleaseInfo(val build: Int, val apkUrl: String)
 

@@ -17,8 +17,6 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.Worker
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.concurrent.TimeUnit
 
 const val ACTION_REFRESH = "com.example.energy.REFRESH"
@@ -37,7 +35,10 @@ class EnergyWidget : AppWidgetProvider() {
     }
 
     override fun onDisabled(ctx: Context) {
-        WorkManager.getInstance(ctx).cancelUniqueWork(WORK_NAME)
+        val wm = WorkManager.getInstance(ctx)
+        wm.cancelUniqueWork(WORK_NAME)
+        wm.cancelUniqueWork(UPDATE_WORK)
+        wm.cancelUniqueWork(CATCHUP_WORK)
     }
 
     override fun onReceive(ctx: Context, intent: Intent) {
@@ -57,22 +58,28 @@ fun updateAll(ctx: Context) {
 }
 
 // Плашка ГАВ — по выбранной очереди дома. СГАВ — если сейчас отключена любая очередь СГАВ.
-fun badgesFor(day: Day?, nowMs: Long, s: Settings): List<String> {
+fun badgesFor(day: Day?, nowMs: Long, p: AddressProfile): List<String> {
     if (day == null) return emptyList()
     val slot = day.slotAt(nowMs)
     return buildList {
-        if (s.gavId >= 0 && day.statusAt(s.gavId, slot) == PowerStatus.OUTAGE) add("ГАВ")
+        if (p.gavId >= 0 && day.statusAt(p.gavId, slot) == PowerStatus.OUTAGE) add("ГАВ")
         if (SGAV_IDS.any { day.statusAt(it, slot) == PowerStatus.OUTAGE }) add("СГАВ")
     }
 }
 
-// Строки в центре циферблата: ГПВ и ГАВ по адресу
-fun infoLines(ctx: Context): List<String> {
-    val p = prefs(ctx)
-    if (p.getInt("house_id", -1) < 0) return listOf("Адрес", "не выбран")
-    val gpv = (p.getString("gpv_name", "") ?: "").ifEmpty { "—" }
-    val gav = (p.getString("gav_name", "") ?: "").ifEmpty { "—" }
-    return listOf("ГПВ $gpv", "ГАВ $gav")
+// Строки в центре циферблата: название профиля (если их несколько), ГПВ и ГАВ
+fun infoLines(ctx: Context, p: AddressProfile = activeProfile(ctx)): List<String> {
+    val multi = loadProfiles(ctx).size > 1
+    if (p.houseId < 0) {
+        return if (multi) listOf(p.displayName(), "Адрес не выбран") else listOf("Адрес", "не выбран")
+    }
+    val gpv = p.gpvName.ifEmpty { "—" }
+    val gav = p.gavName.ifEmpty { "—" }
+    return buildList {
+        if (multi) add(p.displayName())
+        add("ГПВ $gpv")
+        add("ГАВ $gav")
+    }
 }
 
 // Текст предупреждения, если последняя попытка загрузки не удалась
@@ -82,15 +89,14 @@ fun warningText(ctx: Context): String? {
     return if (at == 0L) {
         "Нет связи с сайтом · данных нет"
     } else {
-        val time = SimpleDateFormat("HH:mm").format(Date(at))
-        "Нет связи · данные на $time, могут быть неактуальны"
+        "Нет связи · данные на ${kyivTime(at)}, могут быть неактуальны"
     }
 }
 
-// Время последней успешной загрузки для верхней строки виджета
+// Время последней успешной загрузки для верхней строки виджета (по Киеву)
 fun updatedText(ctx: Context): String {
     val at = fetchedAt(ctx)
-    return if (at == 0L) "--:--" else SimpleDateFormat("HH:mm").format(Date(at))
+    return if (at == 0L) "--:--" else kyivTime(at)
 }
 
 fun renderWidget(ctx: Context, mgr: AppWidgetManager, id: Int) {
@@ -99,20 +105,21 @@ fun renderWidget(ctx: Context, mgr: AppWidgetManager, id: Int) {
         opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH),
         opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
     ).coerceAtLeast(80)
-    val px = (dp * ctx.resources.displayMetrics.density).toInt()
+    val px = (dp * ctx.resources.displayMetrics.density).toInt().coerceIn(240, 1024)
 
     val now = System.currentTimeMillis()
-    val s = loadSettings(ctx)
+    val p = activeProfile(ctx)
     val day = currentDay(loadDays(ctx), now)
 
     val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
     drawDial(
-        Canvas(bmp), px.toFloat(), day, s.gpvId, now,
-        badgesFor(day, now, s),
+        Canvas(bmp), px.toFloat(), day, p.gpvId, now,
+        badgesFor(day, now, p),
         warning = warningText(ctx),
-        emergency = currentEmergency(ctx, now),
-        info = infoLines(ctx),
-        mode12 = is12h(ctx)
+        emergency = currentEmergency(ctx, now, p.houseId),
+        info = infoLines(ctx, p),
+        mode12 = p.mode12,
+        dark = isDarkTheme(ctx, p.theme)
     )
 
     val views = RemoteViews(ctx.packageName, R.layout.widget_energy)
@@ -134,7 +141,7 @@ private fun pendingRefresh(ctx: Context): PendingIntent =
     )
 
 fun schedule(ctx: Context) {
-    val minutes = loadSettings(ctx).intervalMin.toLong().coerceAtLeast(15)
+    val minutes = activeProfile(ctx).intervalMin.toLong().coerceAtLeast(15)
     val req = PeriodicWorkRequestBuilder<RefreshWorker>(minutes, TimeUnit.MINUTES).build()
     WorkManager.getInstance(ctx).enqueueUniquePeriodicWork(
         WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, req
