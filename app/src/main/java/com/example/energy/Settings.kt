@@ -4,8 +4,11 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.media.RingtoneManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -17,13 +20,17 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 
 const val EXTRA_NEW_PROFILE = "new_profile"
+private const val REQ_RINGTONE = 1001
+private const val STATE_SOUND_ENABLED = "state_sound_enabled"
+private const val STATE_SOUND_URI = "state_sound_uri"
 
 // Экран настроек: обновление приложения, управление профилями адресов,
-// тема оформления, интервал обновления, шкала 24/12 ч и адрес выбранного профиля.
+// тема оформления, интервал обновления, шкала 24/12 ч, адрес профиля и звук изменения графика.
 class SettingsActivity : Activity() {
     private val intervals = listOf(15, 30, 60)
     private val themeModes = ThemeMode.values().toList()
@@ -39,6 +46,7 @@ class SettingsActivity : Activity() {
     private var addressReqId = 0
     private var saving = false
     private var appliedDark = false
+    private var selectedSoundUri = ""
 
     private lateinit var status: TextView
     private lateinit var checkBtn: Button
@@ -54,6 +62,8 @@ class SettingsActivity : Activity() {
     private lateinit var streetSearch: AutoCompleteTextView
     private lateinit var houseSearch: AutoCompleteTextView
     private lateinit var currentLabel: TextView
+    private lateinit var soundSwitch: Switch
+    private lateinit var soundPickBtn: Button
     private lateinit var saveBtn: Button
 
     override fun onCreate(b: Bundle?) {
@@ -152,9 +162,32 @@ class SettingsActivity : Activity() {
 
         currentLabel = TextView(this).apply {
             textSize = 13f
-            setPadding(0, 16, 0, 16)
+            setPadding(0, 16, 0, 12)
         }
         root.addView(currentLabel)
+
+        root.addView(sectionLabel("Звук при изменении графика"))
+
+        val soundToggleRow = row(root)
+        soundToggleRow.addView(rowLabel("Звуковой сигнал"), weightedBy(1f))
+        soundSwitch = Switch(this)
+        soundToggleRow.addView(soundSwitch)
+
+        val soundPickRow = row(root).apply { setPadding(0, 0, 0, 16) }
+        soundPickRow.addView(rowLabel("Мелодия"), weightedBy(1f))
+        soundPickBtn = Button(this).apply {
+            isAllCaps = false
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setOnClickListener { pickSound() }
+        }
+        soundPickRow.addView(soundPickBtn, weightedBy(1f))
+
+        selectedSoundUri = b?.getString(STATE_SOUND_URI) ?: soundUriString(this)
+        val soundEnabled = b?.getBoolean(STATE_SOUND_ENABLED, isSoundEnabled(this)) ?: isSoundEnabled(this)
+        soundSwitch.isChecked = soundEnabled
+        soundSwitch.setOnCheckedChangeListener { _, checked -> updateSoundControls(checked) }
+        updateSoundControls(soundEnabled)
 
         saveBtn = Button(this).apply {
             text = "Сохранить"
@@ -195,6 +228,56 @@ class SettingsActivity : Activity() {
             return
         }
         renderStatus()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_SOUND_ENABLED, soundSwitch.isChecked)
+        outState.putString(STATE_SOUND_URI, selectedSoundUri)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_RINGTONE && resultCode == RESULT_OK) {
+            val uri = pickedRingtoneUri(data)
+            if (uri != null) {
+                selectedSoundUri = normalizeSoundUri(uri.toString())
+                soundPickBtn.text = soundTitle(this, selectedSoundUri)
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun pickedRingtoneUri(data: Intent?): Uri? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
+        } else {
+            data?.getParcelableExtra<Uri>(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+        }
+
+    private fun updateSoundControls(enabled: Boolean) {
+        soundPickBtn.isEnabled = enabled
+        soundPickBtn.alpha = if (enabled) 1f else 0.5f
+        soundPickBtn.text = soundTitle(this, selectedSoundUri)
+    }
+
+    private fun pickSound() {
+        val currentUri = resolveSoundUri(selectedSoundUri)
+        val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+            putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Звук изменения графика")
+            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_DEFAULT_URI, defaultNotificationSoundUri())
+            putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, currentUri)
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_RINGTONE)
+        } catch (_: ActivityNotFoundException) {
+            toast("Не удалось открыть выбор звука")
+        }
     }
 
     private fun sectionLabel(title: String) = TextView(this).apply {
@@ -593,6 +676,7 @@ class SettingsActivity : Activity() {
     }
 
     private fun finishSave(saved: AddressProfile) {
+        saveSoundSettings(this, soundSwitch.isChecked, selectedSoundUri)
         schedule(this)
         updateAll(this)
         val appCtx = applicationContext

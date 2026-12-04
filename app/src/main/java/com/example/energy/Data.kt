@@ -18,6 +18,7 @@ const val TYPE_GPV = 3                     // справочник ГПВ
 const val TYPE_GAV = 1                     // справочник ГАВ (20 позиций)
 const val CATCHUP_WORK = "energy_catchup"
 private const val API_SCHEDULE = "https://off.energy.mk.ua/api/v2/schedule/active"
+private val scheduleLock = Any()
 
 enum class PowerStatus { POWER_ON, POSSIBLE, OUTAGE }
 
@@ -90,6 +91,7 @@ fun refreshWhenOnline(ctx: Context) {
 
 // Несколько попыток подряд. Возвращает true, если данные получены.
 // Аварии обновляются в том же цикле (refreshEmergency).
+// Если график на текущие сутки изменился (кроме смены суток), подаётся звуковой сигнал.
 fun refreshSchedule(ctx: Context, attempts: Int = 3): Boolean {
     if (!isOnline(ctx)) {
         refreshWhenOnline(ctx)
@@ -99,12 +101,22 @@ fun refreshSchedule(ctx: Context, attempts: Int = 3): Boolean {
     repeat(attempts) { attempt ->
         try {
             val json = httpGet(API_SCHEDULE)
-            parseDays(json)
-            prefs(ctx).edit()
-                .putString("schedule", json)
-                .putLong("fetched_at", System.currentTimeMillis())
-                .putBoolean("failed", false)
-                .apply()
+            val newDays = parseDays(json)
+            val nowMs = System.currentTimeMillis()
+            val changed = synchronized(scheduleLock) {
+                val prevFetchedAt = fetchedAt(ctx)
+                val oldDays = if (prevFetchedAt > 0L) loadDays(ctx) else emptyList()
+                val diff = hasScheduleChanged(oldDays, newDays, prevFetchedAt, nowMs, activeProfile(ctx))
+                prefs(ctx).edit()
+                    .putString("schedule", json)
+                    .putLong("fetched_at", nowMs)
+                    .putBoolean("failed", false)
+                    .apply()
+                diff
+            }
+            if (changed) {
+                playScheduleChangedSound(ctx)
+            }
             return true
         } catch (e: Exception) {
             if (attempt < attempts - 1) Thread.sleep(1_000L * (attempt + 1))
