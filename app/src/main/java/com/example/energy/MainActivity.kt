@@ -124,6 +124,17 @@ class MainActivity : Activity() {
             return
         }
         reload()
+        if (!hasWidgets(this)) {
+            cancelBackgroundWork(this)
+            if (!recentlyRefreshed()) {
+                refreshNow()
+            }
+        } else {
+            schedule(this)
+            if (needsScheduleRefresh(this) && !recentlyRefreshed()) {
+                refreshNow()
+            }
+        }
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -199,13 +210,16 @@ class MainActivity : Activity() {
         val chosen = setActiveProfile(this, selected.id)
         schedule(this)
         val needRecreate = isDarkTheme(this, chosen.theme) != appliedDark
+        val appCtx = applicationContext
+        markRefreshStarted()
         Thread {
-            if (fetchedAt(applicationContext) == 0L) {
-                refreshSchedule(applicationContext)
+            val ok = if (needsScheduleRefresh(appCtx)) {
+                refreshSchedule(appCtx)
             } else {
-                refreshEmergency(applicationContext, chosen.houseId)
+                refreshEmergency(appCtx, chosen.houseId)
             }
-            updateAll(applicationContext)
+            if (ok) cancelCatchup(appCtx) else refreshWhenOnline(appCtx)
+            updateAll(appCtx)
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) reload()
             }
@@ -243,9 +257,12 @@ class MainActivity : Activity() {
     }
 
     private fun refreshNow() {
+        val appCtx = applicationContext
+        markRefreshStarted()
         Thread {
-            refreshSchedule(applicationContext)
-            updateAll(applicationContext)
+            val ok = refreshSchedule(appCtx)
+            if (ok) cancelCatchup(appCtx) else refreshWhenOnline(appCtx)
+            updateAll(appCtx)
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) reload()
             }

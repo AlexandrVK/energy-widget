@@ -1,5 +1,6 @@
 package com.example.energy
 
+import android.app.AlarmManager
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -10,6 +11,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Bundle
 import android.widget.RemoteViews
+import androidx.work.Data as WorkData
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
@@ -17,11 +19,15 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.Worker
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import java.time.Instant
+import java.time.temporal.ChronoUnit
 import java.util.concurrent.TimeUnit
 
 const val ACTION_REFRESH = "com.example.energy.REFRESH"
+const val ACTION_REDRAW = "com.example.energy.REDRAW"
 private const val WORK_NAME = "energy_refresh"
 private const val MANUAL_WORK = "energy_manual"
+private const val MAX_CATCHUP_ATTEMPTS = 4
 private val FLAGS = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
 
 class EnergyWidget : AppWidgetProvider() {
@@ -35,26 +41,64 @@ class EnergyWidget : AppWidgetProvider() {
     }
 
     override fun onDisabled(ctx: Context) {
-        val wm = WorkManager.getInstance(ctx)
-        wm.cancelUniqueWork(WORK_NAME)
-        wm.cancelUniqueWork(UPDATE_WORK)
-        wm.cancelUniqueWork(CATCHUP_WORK)
+        cancelBackgroundWork(ctx)
     }
 
     override fun onReceive(ctx: Context, intent: Intent) {
         super.onReceive(ctx, intent)
         // Загрузку делаем в WorkManager: у broadcast-обработчика короткое время работы
-        if (intent.action == ACTION_REFRESH) {
-            val req = OneTimeWorkRequestBuilder<RefreshWorker>().build()
-            WorkManager.getInstance(ctx).enqueueUniqueWork(MANUAL_WORK, ExistingWorkPolicy.REPLACE, req)
+        when (intent.action) {
+            ACTION_REFRESH -> {
+                val req = OneTimeWorkRequestBuilder<RefreshWorker>()
+                    .setInputData(WorkData.Builder().putBoolean(KEY_WORK_MANUAL, true).build())
+                    .build()
+                WorkManager.getInstance(ctx).enqueueUniqueWork(MANUAL_WORK, ExistingWorkPolicy.REPLACE, req)
+            }
+            ACTION_REDRAW,
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED,
+            Intent.ACTION_DATE_CHANGED -> {
+                if (hasWidgets(ctx)) {
+                    updateAll(ctx)
+                } else {
+                    cancelRedraw(ctx)
+                }
+            }
+            Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                if (hasWidgets(ctx)) {
+                    updateAll(ctx)
+                    schedule(ctx)
+                } else {
+                    cancelBackgroundWork(ctx)
+                }
+            }
         }
     }
 }
 
+fun hasWidgets(ctx: Context): Boolean {
+    val mgr = AppWidgetManager.getInstance(ctx)
+    return mgr.getAppWidgetIds(ComponentName(ctx, EnergyWidget::class.java)).isNotEmpty()
+}
+
+fun cancelBackgroundWork(ctx: Context) {
+    val wm = WorkManager.getInstance(ctx)
+    wm.cancelUniqueWork(WORK_NAME)
+    wm.cancelUniqueWork(MANUAL_WORK)
+    wm.cancelUniqueWork(UPDATE_WORK)
+    wm.cancelUniqueWork(CATCHUP_WORK)
+    cancelRedraw(ctx)
+}
+
 fun updateAll(ctx: Context) {
     val mgr = AppWidgetManager.getInstance(ctx)
-    mgr.getAppWidgetIds(ComponentName(ctx, EnergyWidget::class.java))
-        .forEach { renderWidget(ctx, mgr, it) }
+    val ids = mgr.getAppWidgetIds(ComponentName(ctx, EnergyWidget::class.java))
+    if (ids.isEmpty()) {
+        cancelRedraw(ctx)
+        return
+    }
+    ids.forEach { renderWidget(ctx, mgr, it) }
+    scheduleNextRedraw(ctx)
 }
 
 // Плашка ГАВ — по выбранной очереди дома. СГАВ — если сейчас отключена любая очередь СГАВ.
@@ -82,14 +126,16 @@ fun infoLines(ctx: Context, p: AddressProfile = activeProfile(ctx)): List<String
     }
 }
 
-// Текст предупреждения, если последняя попытка загрузки не удалась
+// Текст предупреждения, если последняя попытка загрузки графика или аварий не удалась
 fun warningText(ctx: Context): String? {
-    if (!connectionFailed(ctx)) return null
+    val schedFail = connectionFailed(ctx)
+    val emFail = emergencyFailed(ctx) && activeProfile(ctx).houseId >= 0
+    if (!schedFail && !emFail) return null
     val at = fetchedAt(ctx)
-    return if (at == 0L) {
-        "Нет связи с сайтом · данных нет"
-    } else {
-        "Нет связи · данные на ${kyivTime(at)}, могут быть неактуальны"
+    return when {
+        schedFail && at == 0L -> "Нет связи с сайтом · данных нет"
+        schedFail -> "Нет связи · данные на ${kyivTime(at)}, могут быть неактуальны"
+        else -> "Нет связи с сайтом аварий · аварии могут быть неактуальны"
     }
 }
 
@@ -140,19 +186,83 @@ private fun pendingRefresh(ctx: Context): PendingIntent =
         FLAGS
     )
 
+private fun pendingRedraw(ctx: Context): PendingIntent =
+    PendingIntent.getBroadcast(
+        ctx, 13,
+        Intent(ctx, EnergyWidget::class.java).setAction(ACTION_REDRAW),
+        FLAGS
+    )
+
+// Ближайшее событие, когда нужно локально перерисовать виджет (без сетевых запросов):
+// четверть часа (:00/:15/:30/:45), полночь по Киеву или начало/окончание аварии активного дома.
+fun nextRedrawAtMs(ctx: Context, nowMs: Long = System.currentTimeMillis()): Long {
+    val z = Instant.ofEpochMilli(nowMs).atZone(KYIV)
+    val nextQuarterMin = ((z.minute / 15) + 1) * 15
+    val nextQuarter = if (nextQuarterMin >= 60) {
+        z.truncatedTo(ChronoUnit.HOURS).plusHours(1)
+    } else {
+        z.truncatedTo(ChronoUnit.HOURS).withMinute(nextQuarterMin)
+    }
+    val nextQuarterMs = nextQuarter.toInstant().toEpochMilli() + 1_000L
+    val nextMidnightMs = z.toLocalDate().plusDays(1).atStartOfDay(KYIV).toInstant().toEpochMilli() + 1_000L
+    var target = minOf(nextQuarterMs, nextMidnightMs)
+    val emBoundary = nextEmergencyBoundaryMs(ctx, nowMs, activeProfile(ctx).houseId)
+    if (emBoundary != null) {
+        target = minOf(target, emBoundary + 1_000L)
+    }
+    return target.coerceAtLeast(nowMs + 5_000L)
+}
+
+fun scheduleNextRedraw(ctx: Context) {
+    if (!hasWidgets(ctx)) {
+        cancelRedraw(ctx)
+        return
+    }
+    val am = ctx.getSystemService(AlarmManager::class.java) ?: return
+    am.setAndAllowWhileIdle(AlarmManager.RTC, nextRedrawAtMs(ctx), pendingRedraw(ctx))
+}
+
+fun cancelRedraw(ctx: Context) {
+    val am = ctx.getSystemService(AlarmManager::class.java) ?: return
+    am.cancel(pendingRedraw(ctx))
+}
+
+// Фоновый опрос и локальная перерисовка работают только пока на экране установлен виджет
 fun schedule(ctx: Context) {
+    if (!hasWidgets(ctx)) {
+        cancelBackgroundWork(ctx)
+        return
+    }
     val minutes = activeProfile(ctx).intervalMin.toLong().coerceAtLeast(15)
     val req = PeriodicWorkRequestBuilder<RefreshWorker>(minutes, TimeUnit.MINUTES).build()
     WorkManager.getInstance(ctx).enqueueUniquePeriodicWork(
         WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, req
     )
     scheduleUpdateCheck(ctx)
+    scheduleNextRedraw(ctx)
 }
 
 class RefreshWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
     override fun doWork(): Result {
-        refreshSchedule(applicationContext)
+        val isCatchup = inputData.getBoolean(KEY_WORK_CATCHUP, false)
+        val isManual = inputData.getBoolean(KEY_WORK_MANUAL, false)
+        if (!isManual && !hasWidgets(applicationContext)) {
+            cancelBackgroundWork(applicationContext)
+            return Result.success()
+        }
+
+        val ok = refreshSchedule(applicationContext, shouldStop = { isStopped })
+        if (isStopped) return Result.success()
+
         updateAll(applicationContext)
+        if (ok) {
+            if (!isCatchup) cancelCatchup(applicationContext)
+            return Result.success()
+        }
+        if (isCatchup) {
+            return if (runAttemptCount < MAX_CATCHUP_ATTEMPTS) Result.retry() else Result.failure()
+        }
+        refreshWhenOnline(applicationContext)
         return Result.success()
     }
 }

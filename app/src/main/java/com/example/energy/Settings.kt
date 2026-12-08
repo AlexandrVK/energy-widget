@@ -438,9 +438,16 @@ class SettingsActivity : Activity() {
                 loadAddressForEditing(editing)
                 schedule(this)
                 updateAll(this)
+                val appCtx = applicationContext
+                markRefreshStarted()
                 Thread {
-                    refreshEmergency(applicationContext, next.houseId)
-                    updateAll(applicationContext)
+                    val ok = if (needsScheduleRefresh(appCtx)) {
+                        refreshSchedule(appCtx)
+                    } else {
+                        refreshEmergency(appCtx, next.houseId)
+                    }
+                    if (ok) cancelCatchup(appCtx) else refreshWhenOnline(appCtx)
+                    updateAll(appCtx)
                 }.start()
                 toast("Профиль удалён")
             }
@@ -721,12 +728,14 @@ class SettingsActivity : Activity() {
         schedule(this)
         updateAll(this)
         val appCtx = applicationContext
+        markRefreshStarted()
         Thread {
-            if (fetchedAt(appCtx) == 0L) {
+            val ok = if (needsScheduleRefresh(appCtx)) {
                 refreshSchedule(appCtx)
             } else {
                 refreshEmergency(appCtx, saved.houseId)
             }
+            if (ok) cancelCatchup(appCtx) else refreshWhenOnline(appCtx)
             updateAll(appCtx)
         }.start()
         finish()

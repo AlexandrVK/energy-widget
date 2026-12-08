@@ -3,7 +3,9 @@ package com.example.energy
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
+import androidx.work.Data as WorkData
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
@@ -12,13 +14,22 @@ import org.json.JSONArray
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.Instant
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 const val SLOTS = 48                       // получасы в сутках
 const val TYPE_GPV = 3                     // справочник ГПВ
 const val TYPE_GAV = 1                     // справочник ГАВ (20 позиций)
 const val CATCHUP_WORK = "energy_catchup"
+const val KEY_WORK_CATCHUP = "catchup"
+const val KEY_WORK_MANUAL = "manual"
 private const val API_SCHEDULE = "https://off.energy.mk.ua/api/v2/schedule/active"
 private val scheduleLock = Any()
+private val scheduleReqSeq = AtomicLong(0L)
+private var lastScheduleSuccessSeq = 0L
+@Volatile private var lastRefreshStartedMs = 0L
+private val inFlightRefreshes = AtomicInteger(0)
 
 enum class PowerStatus { POWER_ON, POSSIBLE, OUTAGE }
 
@@ -80,50 +91,106 @@ fun isOnline(ctx: Context): Boolean {
     return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
 }
 
-// Разовое обновление, которое система запустит сама, как только появится сеть
+// Разовое обновление, которое система запустит сама, как только появится сеть (только пока установлен виджет)
 fun refreshWhenOnline(ctx: Context) {
+    if (!hasWidgets(ctx)) return
     val req = OneTimeWorkRequestBuilder<RefreshWorker>()
+        .setInputData(WorkData.Builder().putBoolean(KEY_WORK_CATCHUP, true).build())
         .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
         .build()
     WorkManager.getInstance(ctx)
         .enqueueUniqueWork(CATCHUP_WORK, ExistingWorkPolicy.KEEP, req)
 }
 
-// Несколько попыток подряд. Возвращает true, если данные получены.
-// Аварии обновляются в том же цикле (refreshEmergency).
+fun cancelCatchup(ctx: Context) {
+    WorkManager.getInstance(ctx).cancelUniqueWork(CATCHUP_WORK)
+}
+
+// Нужно ли обновить график (нет данных, прошлый запрос упал или кэш устарел на другие сутки)
+fun needsScheduleRefresh(ctx: Context, nowMs: Long = System.currentTimeMillis()): Boolean {
+    if (fetchedAt(ctx) == 0L) return true
+    if (connectionFailed(ctx)) return true
+    if (emergencyFailed(ctx) && activeProfile(ctx).houseId >= 0) return true
+    return currentDay(loadDays(ctx), nowMs) == null
+}
+
+fun markRefreshStarted() {
+    lastRefreshStartedMs = System.currentTimeMillis()
+}
+
+fun recentlyRefreshed(withinMs: Long = 10_000L): Boolean =
+    inFlightRefreshes.get() > 0 || (System.currentTimeMillis() - lastRefreshStartedMs) < withinMs
+
+// Несколько попыток подряд. Возвращает true, если и график, и аварии успешно обновлены.
 // Если график на текущие сутки изменился (кроме смены суток), подаётся звуковой сигнал.
-fun refreshSchedule(ctx: Context, attempts: Int = 3): Boolean {
-    if (!isOnline(ctx)) {
-        refreshWhenOnline(ctx)
-        return false
-    }
-    refreshEmergency(ctx)
-    repeat(attempts) { attempt ->
-        try {
-            val json = httpGet(API_SCHEDULE)
-            val newDays = parseDays(json)
-            val nowMs = System.currentTimeMillis()
-            val changed = synchronized(scheduleLock) {
-                val prevFetchedAt = fetchedAt(ctx)
-                val oldDays = if (prevFetchedAt > 0L) loadDays(ctx) else emptyList()
-                val diff = hasScheduleChanged(oldDays, newDays, prevFetchedAt, nowMs, activeProfile(ctx))
-                prefs(ctx).edit()
-                    .putString("schedule", json)
-                    .putLong("fetched_at", nowMs)
-                    .putBoolean("failed", false)
-                    .apply()
-                diff
+fun refreshSchedule(
+    ctx: Context,
+    attempts: Int = 3,
+    shouldStop: () -> Boolean = { false }
+): Boolean {
+    val reqId = scheduleReqSeq.incrementAndGet()
+    lastRefreshStartedMs = System.currentTimeMillis()
+    inFlightRefreshes.incrementAndGet()
+    try {
+        if (!isOnline(ctx)) {
+            synchronized(scheduleLock) {
+                if (lastScheduleSuccessSeq < reqId) {
+                    prefs(ctx).edit().putBoolean("failed", true).apply()
+                }
             }
-            if (changed) {
-                playScheduleChangedSound(ctx)
-            }
-            return true
-        } catch (e: Exception) {
-            if (attempt < attempts - 1) Thread.sleep(1_000L * (attempt + 1))
+            return false
         }
+        val emergencyOk = refreshEmergency(ctx, shouldStop = shouldStop)
+        if (shouldStop()) return false
+
+        var scheduleOk = false
+        for (attempt in 0 until attempts) {
+            if (shouldStop()) return false
+            try {
+                val json = httpGet(API_SCHEDULE)
+                val newDays = parseDays(json)
+                val nowMs = System.currentTimeMillis()
+                val changed = synchronized(scheduleLock) {
+                    if (reqId < lastScheduleSuccessSeq) return@synchronized false
+                    val prevFetchedAt = fetchedAt(ctx)
+                    val oldDays = if (prevFetchedAt > 0L) loadDays(ctx) else emptyList()
+                    val diff = hasScheduleChanged(oldDays, newDays, prevFetchedAt, nowMs, activeProfile(ctx))
+                    prefs(ctx).edit()
+                        .putString("schedule", json)
+                        .putLong("fetched_at", nowMs)
+                        .putBoolean("failed", false)
+                        .apply()
+                    lastScheduleSuccessSeq = reqId
+                    diff
+                }
+                if (changed) {
+                    playScheduleChangedSound(ctx)
+                }
+                scheduleOk = true
+                break
+            } catch (_: Exception) {
+                if (attempt < attempts - 1 && !shouldStop()) {
+                    try {
+                        Thread.sleep(1_000L * (attempt + 1))
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return false
+                    }
+                }
+            }
+        }
+        if (!scheduleOk) {
+            synchronized(scheduleLock) {
+                if (lastScheduleSuccessSeq < reqId) {
+                    prefs(ctx).edit().putBoolean("failed", true).apply()
+                }
+            }
+        }
+        return scheduleOk && emergencyOk
+    } finally {
+        inFlightRefreshes.decrementAndGet()
     }
-    prefs(ctx).edit().putBoolean("failed", true).apply()
-    return false
 }
 
 fun connectionFailed(ctx: Context): Boolean = prefs(ctx).getBoolean("failed", false)

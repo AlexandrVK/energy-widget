@@ -8,11 +8,15 @@ import java.net.URL
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicLong
 
 private const val API_BASE = "https://www.energy.mk.ua/outage/api/v1"
 private const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
 private const val KEY_EMERGENCIES = "emergencies_by_house"
+private const val KEY_EMERGENCY_FAILED = "emergency_failed"
 private val emLock = Any()
+private val emReqSeq = AtomicLong(0L)
+private val lastEmSuccessByHouse = HashMap<Int, Long>()
 const val BRANCH_ID = 15                   // Миколаївський РЕМ
 val KYIV: ZoneId = ZoneId.of("Europe/Kyiv")
 
@@ -101,13 +105,17 @@ fun fetchAvariaForHouse(houseId: Int): List<Emergency> {
         }.toString()
         val arr = JSONObject(postJson("$API_BASE/outage", body)).getJSONArray("data")
         for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
-            val reason = o.optString("reason", "").trim()
-            val start = Instant.parse(o.getString("start_at")).toEpochMilli()
-            val finish = Instant.parse(o.getString("finish_at")).toEpochMilli()
-            if (finish <= start) continue                                  // нулевая длительность
-            if (reason.isEmpty() || reason.startsWith("Відновлення")) continue  // не авария
-            result += Emergency(start, finish, reason)
+            try {
+                val o = arr.getJSONObject(i)
+                val reason = o.optString("reason", "").trim()
+                val start = Instant.parse(o.getString("start_at")).toEpochMilli()
+                val finish = Instant.parse(o.getString("finish_at")).toEpochMilli()
+                if (finish <= start) continue                                  // нулевая длительность
+                if (reason.isEmpty() || reason.startsWith("Відновлення")) continue  // не авария
+                result += Emergency(start, finish, reason)
+            } catch (_: Exception) {
+                // Пропускаем некорректную запись, не срывая загрузку остальных аварий
+            }
         }
         if (arr.length() < perPage) break
     }
@@ -127,32 +135,112 @@ private fun readEmergencyMap(ctx: Context): JSONObject {
     }
 }
 
+private fun parseStoredEmergencies(raw: Any?): List<Emergency> {
+    val list = ArrayList<Emergency>()
+    fun addObj(o: JSONObject?) {
+        if (o == null) return
+        val start = o.optLong("start", 0L)
+        val finish = o.optLong("finish", 0L)
+        if (finish > start && finish > 0L) {
+            list += Emergency(start, finish, o.optString("reason", ""))
+        }
+    }
+    when (raw) {
+        is JSONArray -> {
+            for (i in 0 until raw.length()) addObj(raw.optJSONObject(i))
+        }
+        is JSONObject -> addObj(raw) // совместимость со старым форматом одного объекта
+    }
+    return list
+}
+
+fun emergencyFailed(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_EMERGENCY_FAILED, false)
+
 // Вызывается из refreshSchedule и при смене профиля. При ошибке прежние данные дома остаются.
-fun refreshEmergency(ctx: Context, houseId: Int = activeProfile(ctx).houseId) {
-    if (houseId < 0) return
-    try {
-        val e = activeEmergency(fetchAvariaForHouse(houseId), System.currentTimeMillis())
-        val validHouses = loadProfiles(ctx).mapNotNull { if (it.houseId >= 0) it.houseId.toString() else null }.toSet()
+// Возвращает true при успехе (или если дом не выбран).
+fun refreshEmergency(
+    ctx: Context,
+    houseId: Int = activeProfile(ctx).houseId,
+    attempts: Int = 2,
+    shouldStop: () -> Boolean = { false }
+): Boolean {
+    if (houseId < 0) {
         synchronized(emLock) {
-            val map = readEmergencyMap(ctx)
-            val cleaned = JSONObject()
-            map.keys().forEach { k ->
-                if (k in validHouses && k != houseId.toString()) {
-                    cleaned.put(k, map.getJSONObject(k))
+            if (activeProfile(ctx).houseId < 0) {
+                prefs(ctx).edit().putBoolean(KEY_EMERGENCY_FAILED, false).apply()
+            }
+        }
+        return true
+    }
+    val reqId = emReqSeq.incrementAndGet()
+    for (attempt in 0 until attempts) {
+        if (shouldStop()) return false
+        try {
+            val fetched = fetchAvariaForHouse(houseId)
+            val nowMs = System.currentTimeMillis()
+            val relevant = fetched.filter { it.finishMs > nowMs }
+            synchronized(emLock) {
+                val lastOk = lastEmSuccessByHouse[houseId] ?: 0L
+                if (reqId < lastOk) return true
+                lastEmSuccessByHouse[houseId] = reqId
+
+                val validHouses = loadProfiles(ctx)
+                    .mapNotNull { if (it.houseId >= 0) it.houseId.toString() else null }
+                    .toSet()
+                val map = readEmergencyMap(ctx)
+                val cleaned = JSONObject()
+                map.keys().forEach { k ->
+                    if (k in validHouses && k != houseId.toString()) {
+                        cleaned.put(k, map.get(k))
+                    }
+                }
+                if (houseId.toString() in validHouses && relevant.isNotEmpty()) {
+                    val arr = JSONArray()
+                    relevant.forEach { e ->
+                        arr.put(JSONObject().apply {
+                            put("start", e.startMs)
+                            put("finish", e.finishMs)
+                            put("reason", e.reason)
+                        })
+                    }
+                    cleaned.put(houseId.toString(), arr)
+                }
+                val editor = prefs(ctx).edit().putString(KEY_EMERGENCIES, cleaned.toString())
+                if (activeProfile(ctx).houseId == houseId) {
+                    editor.putBoolean(KEY_EMERGENCY_FAILED, false)
+                }
+                editor.apply()
+            }
+            return true
+        } catch (_: Exception) {
+            if (attempt < attempts - 1 && !shouldStop()) {
+                try {
+                    Thread.sleep(1_000L * (attempt + 1))
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return false
                 }
             }
-            if (e != null) {
-                cleaned.put(houseId.toString(), JSONObject().apply {
-                    put("start", e.startMs)
-                    put("finish", e.finishMs)
-                    put("reason", e.reason)
-                })
-            }
-            prefs(ctx).edit().putString(KEY_EMERGENCIES, cleaned.toString()).apply()
         }
-    } catch (_: Exception) {
-        // сайт не ответил — оставляем прежние данные для этого дома
     }
+    synchronized(emLock) {
+        val lastOk = lastEmSuccessByHouse[houseId] ?: 0L
+        if (reqId > lastOk && activeProfile(ctx).houseId == houseId) {
+            prefs(ctx).edit().putBoolean(KEY_EMERGENCY_FAILED, true).apply()
+        }
+    }
+    return false
+}
+
+fun storedEmergencies(
+    ctx: Context,
+    houseId: Int = activeProfile(ctx).houseId
+): List<Emergency> {
+    if (houseId < 0) return emptyList()
+    val raw = synchronized(emLock) {
+        readEmergencyMap(ctx).opt(houseId.toString())
+    }
+    return parseStoredEmergencies(raw)
 }
 
 // Текущая авария активного дома из сохранённых данных; null, если её нет или она уже закончилась
@@ -160,15 +248,20 @@ fun currentEmergency(
     ctx: Context,
     nowMs: Long,
     houseId: Int = activeProfile(ctx).houseId
-): Emergency? {
-    if (houseId < 0) return null
-    val entry = synchronized(emLock) {
-        readEmergencyMap(ctx).optJSONObject(houseId.toString())
-    } ?: return null
-    val start = entry.optLong("start", 0L)
-    val finish = entry.optLong("finish", 0L)
-    if (finish == 0L || nowMs < start || nowMs >= finish) return null
-    return Emergency(start, finish, entry.optString("reason", ""))
+): Emergency? = activeEmergency(storedEmergencies(ctx, houseId), nowMs)
+
+// Ближайшая граница начала или окончания аварии после nowMs (для локальной перерисовки виджета)
+fun nextEmergencyBoundaryMs(
+    ctx: Context,
+    nowMs: Long,
+    houseId: Int = activeProfile(ctx).houseId
+): Long? {
+    var earliest: Long? = null
+    for (e in storedEmergencies(ctx, houseId)) {
+        if (e.startMs > nowMs && (earliest == null || e.startMs < earliest)) earliest = e.startMs
+        if (e.finishMs > nowMs && (earliest == null || e.finishMs < earliest)) earliest = e.finishMs
+    }
+    return earliest
 }
 
 fun kyivTime(ms: Long): String {

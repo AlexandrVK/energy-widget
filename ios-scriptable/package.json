@@ -1,0 +1,11 @@
+{
+  "name": "energy-widget-ios-scriptable",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Порт виджета графиков отключений Николаева (energy-widget) для iPhone (Scriptable)",
+  "scripts": {
+    "build": "node scripts/build.js",
+    "test": "node --test tests/logic.test.js",
+    "check": "npm run build && npm test"
+  }
+}

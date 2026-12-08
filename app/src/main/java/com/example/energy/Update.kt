@@ -37,7 +37,9 @@ fun fetchLatestRelease(): ReleaseInfo? {
     c.readTimeout = 5_000
     try {
         val json = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
-        val build = Regex("\\d+").find(json.getString("name"))?.value?.toIntOrNull() ?: return null
+        val name = json.getString("name")
+        val build = (Regex("(?i)build\\s*(\\d+)").find(name)?.groupValues?.get(1)
+            ?: Regex("\\d+").findAll(name).lastOrNull()?.value)?.toIntOrNull() ?: return null
         val assets = json.getJSONArray("assets")
         for (i in 0 until assets.length()) {
             val a = assets.getJSONObject(i)
