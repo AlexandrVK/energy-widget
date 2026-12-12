@@ -271,7 +271,9 @@ private fun pendingActivity(ctx: Context, cls: Class<*>, req: Int): PendingInten
 private fun pendingRefresh(ctx: Context): PendingIntent =
     PendingIntent.getBroadcast(
         ctx, 12,
-        Intent(ctx, EnergyWidget::class.java).setAction(ACTION_REFRESH),
+        Intent(ctx, EnergyWidget::class.java)
+            .setAction(ACTION_REFRESH)
+            .addFlags(Intent.FLAG_RECEIVER_FOREGROUND),
         FLAGS
     )
 
@@ -285,7 +287,9 @@ private fun pendingRedraw(ctx: Context): PendingIntent =
 private fun pendingToggleForecast(ctx: Context): PendingIntent =
     PendingIntent.getBroadcast(
         ctx, 14,
-        Intent(ctx, EnergyWidget::class.java).setAction(ACTION_TOGGLE_FORECAST),
+        Intent(ctx, EnergyWidget::class.java)
+            .setAction(ACTION_TOGGLE_FORECAST)
+            .addFlags(Intent.FLAG_RECEIVER_FOREGROUND),
         FLAGS
     )
 

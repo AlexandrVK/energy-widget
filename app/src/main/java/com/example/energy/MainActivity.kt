@@ -102,7 +102,7 @@ class MainActivity : Activity() {
             setPadding(dp(14), dp(6), dp(14), dp(8))
         }
 
-        forecastBtn = button("Прогноз") {
+        forecastBtn = button("Завтра") {
             showingForecast = !showingForecast
             reload()
         }.apply {
@@ -269,7 +269,7 @@ class MainActivity : Activity() {
             showingForecast = false
         }
         forecastBtn.visibility = if (tomorrow != null) View.VISIBLE else View.GONE
-        forecastBtn.text = if (showingForecast) "Сегодня" else "Прогноз"
+        forecastBtn.text = if (showingForecast) "Сегодня" else "Завтра"
 
         val warn = warningText(this)
         if (showingForecast && tomorrow != null) {
