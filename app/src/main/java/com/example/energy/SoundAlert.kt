@@ -14,12 +14,23 @@ import java.time.Instant
 
 private const val KEY_SOUND_ENABLED = "sound_enabled"
 private const val KEY_SOUND_URI = "sound_uri"
+const val KEY_LAST_FORECAST_DATE = "last_forecast_notified_date"
 private const val MAX_SOUND_DURATION_MS = 10_000L
+private const val REPEAT_POLL_MS = 200L
+private const val MIN_REPEAT_STEP_MS = 400L
+private const val MAX_REPEAT_SINGLE_MS = 3_500L
+private const val REPEAT_GAP_MS = 500L
+
+enum class ScheduleAlertKind { NONE, CHANGED, FORECAST_APPEARED }
 
 private val playLock = Any()
 private var activeRingtone: Ringtone? = null
+private var playbackSeq = 0L
 private val stopHandler by lazy { Handler(Looper.getMainLooper()) }
-private var stopRunnable: Runnable? = null
+private var scheduledRunnable: Runnable? = null
+
+fun lastNotifiedForecastDate(ctx: Context): String? =
+    prefs(ctx).getString(KEY_LAST_FORECAST_DATE, null)
 
 fun isSoundEnabled(ctx: Context): Boolean =
     prefs(ctx).getBoolean(KEY_SOUND_ENABLED, true)
@@ -62,31 +73,56 @@ fun soundTitle(ctx: Context, uriStr: String): String {
     }
 }
 
-// Проверяет, изменился ли график отключений на текущие сутки для активного профиля.
-// Не срабатывает при первой загрузке, при смене суток и при невыбранном адресе.
-fun hasScheduleChanged(
+private fun dayDiffersForQueues(oldDay: Day, newDay: Day, queues: List<Int>): Boolean =
+    queues.any { q ->
+        (0 until SLOTS).any { slot -> oldDay.statusAt(q, slot) != newDay.statusAt(q, slot) }
+    }
+
+// Определяет, какой звуковой сигнал нужен после обновления расписания:
+// - FORECAST_APPEARED (3 раза): впервые появился прогноз на завтра (для новой даты)
+// - CHANGED (1 раз): изменился уже имевшийся прогноз на завтра или график на текущие сутки
+// - NONE: первая загрузка, смена суток без нового прогноза, адрес не выбран или изменений нет
+fun detectScheduleAlert(
     oldDays: List<Day>,
     newDays: List<Day>,
     prevFetchedAt: Long,
     nowMs: Long,
-    profile: AddressProfile
-): Boolean {
-    if (prevFetchedAt <= 0L) return false
+    profile: AddressProfile,
+    lastNotifiedForecastDate: String?
+): ScheduleAlertKind {
+    if (prevFetchedAt <= 0L) return ScheduleAlertKind.NONE
     val queues = buildList {
         if (profile.gpvId >= 0) add(profile.gpvId)
         if (profile.gavId >= 0) add(profile.gavId)
     }
-    if (queues.isEmpty()) return false
+    if (queues.isEmpty()) return ScheduleAlertKind.NONE
+
+    val oldTomorrow = tomorrowDay(oldDays, nowMs)
+    val newTomorrow = tomorrowDay(newDays, nowMs)
+
+    if (newTomorrow != null && oldTomorrow == null &&
+        lastNotifiedForecastDate != newTomorrow.date.toString()
+    ) {
+        return ScheduleAlertKind.FORECAST_APPEARED
+    }
+
+    if (oldTomorrow != null && newTomorrow != null &&
+        dayDiffersForQueues(oldTomorrow, newTomorrow, queues)
+    ) {
+        return ScheduleAlertKind.CHANGED
+    }
 
     val prevDate = Instant.ofEpochMilli(prevFetchedAt).atZone(KYIV).toLocalDate()
     val nowDate = Instant.ofEpochMilli(nowMs).atZone(KYIV).toLocalDate()
-    if (prevDate != nowDate) return false
+    if (prevDate != nowDate) return ScheduleAlertKind.NONE
 
-    val oldToday = currentDay(oldDays, nowMs) ?: return false
-    val newToday = currentDay(newDays, nowMs) ?: return false
+    val oldToday = currentDay(oldDays, nowMs) ?: return ScheduleAlertKind.NONE
+    val newToday = currentDay(newDays, nowMs) ?: return ScheduleAlertKind.NONE
 
-    return queues.any { q ->
-        (0 until SLOTS).any { slot -> oldToday.statusAt(q, slot) != newToday.statusAt(q, slot) }
+    return if (dayDiffersForQueues(oldToday, newToday, queues)) {
+        ScheduleAlertKind.CHANGED
+    } else {
+        ScheduleAlertKind.NONE
     }
 }
 
@@ -97,8 +133,9 @@ fun isSilentMode(ctx: Context): Boolean {
 
 fun stopSoundAlert() {
     synchronized(playLock) {
-        stopRunnable?.let { stopHandler.removeCallbacks(it) }
-        stopRunnable = null
+        playbackSeq++
+        scheduledRunnable?.let { stopHandler.removeCallbacks(it) }
+        scheduledRunnable = null
         try {
             activeRingtone?.stop()
         } catch (_: Exception) {
@@ -109,7 +146,7 @@ fun stopSoundAlert() {
 
 // Проигрывает выбранный пользователем (или системный по умолчанию) звук уведомления,
 // учитывая переключатель звука, беззвучный режим и режим «Не беспокоить».
-fun playScheduleChangedSound(ctx: Context) {
+fun playScheduleChangedSound(ctx: Context, repeatCount: Int = 1) {
     if (!isSoundEnabled(ctx)) return
     val appCtx = ctx.applicationContext
     if (isSilentMode(appCtx)) return
@@ -122,22 +159,50 @@ fun playScheduleChangedSound(ctx: Context) {
         return
     }
 
-    playSoundUri(appCtx, soundUriString(appCtx))
+    playSoundUri(appCtx, soundUriString(appCtx), repeatCount.coerceAtLeast(1))
 }
 
 // Тестовое воспроизведение выбранной в настройках мелодии (даже до нажатия «Сохранить»).
 fun playSoundPreview(ctx: Context, uriStr: String): Boolean =
-    playSoundUri(ctx.applicationContext, uriStr)
+    playSoundUri(ctx.applicationContext, uriStr, repeatCount = 1)
 
-private fun playSoundUri(appCtx: Context, uriStr: String): Boolean {
+private fun resolvePlayableUri(appCtx: Context, uriStr: String): Uri? {
     val primary = resolveSoundUri(uriStr)
     val fallback = defaultNotificationSoundUri()
-    val ringtone = obtainRingtone(appCtx, primary)
-        ?: (if (fallback != null && fallback != primary) obtainRingtone(appCtx, fallback) else null)
-        ?: return false
+    if (obtainRingtone(appCtx, primary) != null) return primary
+    if (fallback != null && fallback != primary && obtainRingtone(appCtx, fallback) != null) return fallback
+    return null
+}
 
+private fun playSoundUri(appCtx: Context, uriStr: String, repeatCount: Int = 1): Boolean {
+    val targetUri = resolvePlayableUri(appCtx, uriStr) ?: return false
+    val seq = synchronized(playLock) {
+        playbackSeq++
+        scheduledRunnable?.let { stopHandler.removeCallbacks(it) }
+        scheduledRunnable = null
+        try {
+            activeRingtone?.stop()
+        } catch (_: Exception) {
+        }
+        activeRingtone = null
+        playbackSeq
+    }
+    return playStep(appCtx, targetUri, step = 0, total = repeatCount, seq = seq)
+}
+
+private fun playStep(
+    appCtx: Context,
+    uri: Uri,
+    step: Int,
+    total: Int,
+    seq: Long
+): Boolean {
+    val ringtone = obtainRingtone(appCtx, uri) ?: return false
+    val startedAt = System.currentTimeMillis()
     synchronized(playLock) {
-        stopRunnable?.let { stopHandler.removeCallbacks(it) }
+        if (seq != playbackSeq) return false
+        scheduledRunnable?.let { stopHandler.removeCallbacks(it) }
+        scheduledRunnable = null
         try {
             activeRingtone?.stop()
         } catch (_: Exception) {
@@ -152,25 +217,72 @@ private fun playSoundUri(appCtx: Context, uriStr: String): Boolean {
                 ringtone.isLooping = false
             }
             ringtone.play()
+        } catch (_: Exception) {
+            activeRingtone = null
+            return false
+        }
+
+        if (step + 1 >= total) {
             val stop = Runnable {
                 synchronized(playLock) {
-                    if (activeRingtone === ringtone) {
+                    if (seq == playbackSeq && activeRingtone === ringtone) {
                         try {
                             ringtone.stop()
                         } catch (_: Exception) {
                         }
                         activeRingtone = null
+                        scheduledRunnable = null
                     }
                 }
             }
-            stopRunnable = stop
+            scheduledRunnable = stop
             stopHandler.postDelayed(stop, MAX_SOUND_DURATION_MS)
-            return true
-        } catch (_: Exception) {
-            activeRingtone = null
-            return false
+        } else {
+            scheduleWaitForNextStep(appCtx, uri, ringtone, startedAt, step, total, seq)
+        }
+        return true
+    }
+}
+
+private fun scheduleWaitForNextStep(
+    appCtx: Context,
+    uri: Uri,
+    ringtone: Ringtone,
+    startedAt: Long,
+    step: Int,
+    total: Int,
+    seq: Long
+) {
+    val poll = object : Runnable {
+        override fun run() {
+            synchronized(playLock) {
+                if (seq != playbackSeq || activeRingtone !== ringtone) return
+                val elapsed = System.currentTimeMillis() - startedAt
+                val stillPlaying = try {
+                    ringtone.isPlaying
+                } catch (_: Exception) {
+                    false
+                }
+                if (elapsed < MIN_REPEAT_STEP_MS || (stillPlaying && elapsed < MAX_REPEAT_SINGLE_MS)) {
+                    scheduledRunnable = this
+                    stopHandler.postDelayed(this, REPEAT_POLL_MS)
+                    return
+                }
+                try {
+                    ringtone.stop()
+                } catch (_: Exception) {
+                }
+                activeRingtone = null
+                val next = Runnable {
+                    playStep(appCtx, uri, step + 1, total, seq)
+                }
+                scheduledRunnable = next
+                stopHandler.postDelayed(next, REPEAT_GAP_MS)
+            }
         }
     }
+    scheduledRunnable = poll
+    stopHandler.postDelayed(poll, MIN_REPEAT_STEP_MS)
 }
 
 private fun obtainRingtone(ctx: Context, uri: Uri?): Ringtone? {

@@ -30,6 +30,8 @@ class DialView(ctx: Context) : View(ctx) {
     var warning: String? = null
     var emergency: Emergency? = null
     var info: List<String> = emptyList()
+    var showHand = true
+    var banner: String? = null
     var onSlot: ((Int) -> Unit)? = null
 
     override fun onDraw(c: Canvas) {
@@ -42,7 +44,9 @@ class DialView(ctx: Context) : View(ctx) {
             emergency = emergency,
             info = info,
             mode12 = mode12,
-            dark = dark
+            dark = dark,
+            showHand = showHand,
+            banner = banner
         )
     }
 
@@ -74,7 +78,9 @@ class MainActivity : Activity() {
     private lateinit var dial: DialView
     private lateinit var hint: TextView
     private lateinit var profileBar: LinearLayout
+    private lateinit var forecastBtn: Button
     private var appliedDark = false
+    private var showingForecast = false
 
     override fun onCreate(b: Bundle?) {
         appliedDark = applyAppTheme(this)
@@ -96,9 +102,20 @@ class MainActivity : Activity() {
             setPadding(dp(14), dp(6), dp(14), dp(8))
         }
 
+        forecastBtn = button("Прогноз") {
+            showingForecast = !showingForecast
+            reload()
+        }.apply {
+            visibility = View.GONE
+        }
+
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         row.addView(
             button("Настройки") { startActivity(Intent(this, SettingsActivity::class.java)) },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        row.addView(
+            forecastBtn,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
         row.addView(
@@ -115,6 +132,12 @@ class MainActivity : Activity() {
         root.addView(dial, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(row)
         setContentView(root)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // Состояние просмотра прогноза не запоминается: при открытии окна всегда показываем текущий день
+        showingForecast = false
     }
 
     override fun onResume() {
@@ -239,20 +262,49 @@ class MainActivity : Activity() {
         renderProfileBar(profiles, p, dark)
 
         val now = System.currentTimeMillis()
-        val day = currentDay(loadDays(this), now)
-        dial.day = day
-        dial.gpvId = p.gpvId
-        dial.badges = badgesFor(day, now, p)
-        dial.warning = warningText(this)
-        dial.emergency = currentEmergency(this, now, p.houseId)
-        dial.info = infoLines(this, p)
-        dial.mode12 = p.mode12
-        dial.dark = dark
-        dial.invalidate()
-        hint.text = when {
-            day == null -> "Нет данных на сегодня. Нажмите «Обновить»."
-            p.gpvId < 0 -> "Выберите адрес в настройках."
-            else -> "Нажмите на зону, чтобы увидеть время и статус."
+        val days = loadDays(this)
+        val today = currentDay(days, now)
+        val tomorrow = tomorrowDay(days, now)
+        if (tomorrow == null) {
+            showingForecast = false
+        }
+        forecastBtn.visibility = if (tomorrow != null) View.VISIBLE else View.GONE
+        forecastBtn.text = if (showingForecast) "Сегодня" else "Прогноз"
+
+        val warn = warningText(this)
+        if (showingForecast && tomorrow != null) {
+            dial.day = tomorrow
+            dial.gpvId = p.gpvId
+            dial.badges = emptyList()
+            dial.warning = null
+            dial.emergency = null
+            dial.info = infoLines(this, p)
+            dial.mode12 = p.mode12
+            dial.dark = dark
+            dial.showHand = false
+            dial.banner = forecastBannerText(tomorrow, hasConnectionWarning = warn != null)
+            dial.invalidate()
+            hint.text = when {
+                p.gpvId < 0 -> "Выберите адрес в настройках."
+                else -> "Прогноз на завтра (${formatShortDate(tomorrow.date)}). Нажмите на зону, чтобы увидеть время и статус."
+            }
+        } else {
+            dial.day = today
+            dial.gpvId = p.gpvId
+            dial.badges = badgesFor(today, now, p)
+            dial.warning = warn
+            dial.emergency = currentEmergency(this, now, p.houseId)
+            dial.info = infoLines(this, p)
+            dial.mode12 = p.mode12
+            dial.dark = dark
+            dial.showHand = true
+            dial.banner = null
+            dial.invalidate()
+            hint.text = when {
+                today == null -> "Нет данных на сегодня. Нажмите «Обновить»."
+                p.gpvId < 0 -> "Выберите адрес в настройках."
+                else -> "Нажмите на зону, чтобы увидеть время и статус."
+            }
         }
     }
 
@@ -291,8 +343,9 @@ class MainActivity : Activity() {
             PowerStatus.OUTAGE -> "отключение"
         }
         val title = p.gpvName.ifEmpty { "ГПВ" }
+        val dateSuffix = if (showingForecast) " · завтра (${formatShortDate(day.date)})" else ""
         AlertDialog.Builder(this)
-            .setTitle("${slotTime(first)} – ${slotTime(last + 1)}")
+            .setTitle("${slotTime(first)} – ${slotTime(last + 1)}$dateSuffix")
             .setMessage("$title: $text")
             .setPositiveButton("OK", null)
             .show()

@@ -28,7 +28,8 @@ private fun rad(deg: Float): Double = Math.toRadians(deg.toDouble())
 fun drawDial(
     c: Canvas, size: Float, day: Day?, gpvId: Int, nowMs: Long,
     badges: List<String>, warning: String? = null, emergency: Emergency? = null,
-    info: List<String> = emptyList(), mode12: Boolean = false, dark: Boolean = false
+    info: List<String> = emptyList(), mode12: Boolean = false, dark: Boolean = false,
+    showHand: Boolean = true, banner: String? = null, bannerColor: Int = 0xFF1565C0.toInt()
 ) {
     val cx = size / 2f
     val cy = size / 2f
@@ -41,7 +42,7 @@ fun drawDial(
     drawScale(c, cx, cy, r, mode12, dark)
 
     // Стрелка текущего времени по киевскому локальному времени (устойчиво к переводу часов)
-    if (day != null) {
+    if (day != null && showHand) {
         val z = Instant.ofEpochMilli(nowMs).atZone(KYIV)
         val dayMinutes = z.hour * 60f + z.minute + z.second / 60f
         val angle = if (mode12) {
@@ -130,20 +131,22 @@ fun drawDial(
         }
     }
 
-    // Предупреждение о нет связи с сайтом — внизу, во всю ширину
-    if (warning != null) {
-        val h = size * 0.08f
-        c.drawRect(0f, size - h, size, size, Paint().apply { color = 0xFFC62828.toInt() })
+    // Нижняя полоса: баннер прогноза на завтра или предупреждение о потере связи
+    val bottomText = banner ?: warning
+    if (bottomText != null) {
+        val bottomColor = if (banner != null) bannerColor else 0xFFC62828.toInt()
+        val h = size * if (banner != null) 0.088f else 0.08f
+        c.drawRect(0f, size - h, size, size, Paint().apply { color = bottomColor })
         val t = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             textAlign = Paint.Align.CENTER
-            textSize = size * 0.05f
+            textSize = size * if (banner != null) 0.054f else 0.05f
             isFakeBoldText = true
         }
         val maxW = size * 0.94f
-        val w = t.measureText(warning)
+        val w = t.measureText(bottomText)
         if (w > maxW) t.textSize *= maxW / w
-        c.drawText(warning, cx, size - h / 2f - (t.descent() + t.ascent()) / 2f, t)
+        c.drawText(bottomText, cx, size - h / 2f - (t.descent() + t.ascent()) / 2f, t)
     }
 }
 

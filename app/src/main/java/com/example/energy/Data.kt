@@ -14,6 +14,7 @@ import org.json.JSONArray
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.Instant
+import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -33,7 +34,12 @@ private val inFlightRefreshes = AtomicInteger(0)
 
 enum class PowerStatus { POWER_ON, POSSIBLE, OUTAGE }
 
-class Day(val fromMs: Long, val toMs: Long, private val byQueue: Map<Int, Array<PowerStatus>>) {
+class Day(
+    val date: LocalDate,
+    val fromMs: Long,
+    val toMs: Long,
+    private val byQueue: Map<Int, Array<PowerStatus>>
+) {
     fun statusAt(queueId: Int, slot: Int): PowerStatus =
         byQueue[queueId]?.get(slot) ?: PowerStatus.POWER_ON   // нет записи = свет есть
 
@@ -42,6 +48,8 @@ class Day(val fromMs: Long, val toMs: Long, private val byQueue: Map<Int, Array<
         return (z.hour * 2 + z.minute / 30).coerceIn(0, SLOTS - 1)
     }
 }
+
+fun formatShortDate(date: LocalDate): String = "%02d.%02d".format(date.dayOfMonth, date.monthValue)
 
 fun prefs(ctx: Context) = ctx.getSharedPreferences("energy", Context.MODE_PRIVATE)
 
@@ -58,9 +66,17 @@ private fun httpGet(url: String): String {
 
 fun parseDays(json: String): List<Day> {
     val days = JSONArray(json)
-    return (0 until days.length()).map { i ->
+    class DayAcc(var fromMs: Long, var toMs: Long, val byQueue: HashMap<Int, Array<PowerStatus>>)
+    val grouped = LinkedHashMap<LocalDate, DayAcc>()
+    for (i in 0 until days.length()) {
         val d = days.getJSONObject(i)
-        val byQueue = HashMap<Int, Array<PowerStatus>>()
+        val fromInstant = Instant.parse(d.getString("from"))
+        val fromMs = fromInstant.toEpochMilli()
+        val toMs = Instant.parse(d.getString("to")).toEpochMilli()
+        val date = fromInstant.atZone(KYIV).toLocalDate()
+        val acc = grouped.getOrPut(date) { DayAcc(fromMs, toMs, HashMap()) }
+        if (fromMs < acc.fromMs) acc.fromMs = fromMs
+        if (toMs > acc.toMs) acc.toMs = toMs
         val series = d.getJSONArray("series")
         for (j in 0 until series.length()) {
             val s = series.getJSONObject(j)
@@ -71,17 +87,15 @@ fun parseDays(json: String): List<Day> {
             }
             val slot = s.getInt("time_series_id") - 1
             if (slot !in 0 until SLOTS) continue
-            val arr = byQueue.getOrPut(s.getInt("outage_queue_id")) {
+            val arr = acc.byQueue.getOrPut(s.getInt("outage_queue_id")) {
                 Array(SLOTS) { PowerStatus.POWER_ON }
             }
             if (st.ordinal > arr[slot].ordinal) arr[slot] = st
         }
-        Day(
-            Instant.parse(d.getString("from")).toEpochMilli(),
-            Instant.parse(d.getString("to")).toEpochMilli(),
-            byQueue
-        )
     }
+    return grouped.entries
+        .sortedBy { it.key }
+        .map { (date, acc) -> Day(date, acc.fromMs, acc.toMs, acc.byQueue) }
 }
 
 // Есть ли сейчас сеть с выходом в интернет (VALIDATED не требуем)
@@ -123,7 +137,7 @@ fun recentlyRefreshed(withinMs: Long = 10_000L): Boolean =
     inFlightRefreshes.get() > 0 || (System.currentTimeMillis() - lastRefreshStartedMs) < withinMs
 
 // Несколько попыток подряд. Возвращает true, если и график, и аварии успешно обновлены.
-// Если график на текущие сутки изменился (кроме смены суток), подаётся звуковой сигнал.
+// При появлении прогноза на завтра подаётся тройной сигнал; при изменении графика — одиночный.
 fun refreshSchedule(
     ctx: Context,
     attempts: Int = 3,
@@ -151,21 +165,30 @@ fun refreshSchedule(
                 val json = httpGet(API_SCHEDULE)
                 val newDays = parseDays(json)
                 val nowMs = System.currentTimeMillis()
-                val changed = synchronized(scheduleLock) {
-                    if (reqId < lastScheduleSuccessSeq) return@synchronized false
+                val alert = synchronized(scheduleLock) {
+                    if (reqId < lastScheduleSuccessSeq) return@synchronized ScheduleAlertKind.NONE
                     val prevFetchedAt = fetchedAt(ctx)
                     val oldDays = if (prevFetchedAt > 0L) loadDays(ctx) else emptyList()
-                    val diff = hasScheduleChanged(oldDays, newDays, prevFetchedAt, nowMs, activeProfile(ctx))
-                    prefs(ctx).edit()
+                    val lastForecastDate = lastNotifiedForecastDate(ctx)
+                    val kind = detectScheduleAlert(
+                        oldDays, newDays, prevFetchedAt, nowMs, activeProfile(ctx), lastForecastDate
+                    )
+                    val editor = prefs(ctx).edit()
                         .putString("schedule", json)
                         .putLong("fetched_at", nowMs)
                         .putBoolean("failed", false)
-                        .apply()
+                    val newTomorrow = tomorrowDay(newDays, nowMs)
+                    if (newTomorrow != null) {
+                        editor.putString(KEY_LAST_FORECAST_DATE, newTomorrow.date.toString())
+                    }
+                    editor.apply()
                     lastScheduleSuccessSeq = reqId
-                    diff
+                    kind
                 }
-                if (changed) {
-                    playScheduleChangedSound(ctx)
+                when (alert) {
+                    ScheduleAlertKind.FORECAST_APPEARED -> playScheduleChangedSound(ctx, repeatCount = 3)
+                    ScheduleAlertKind.CHANGED -> playScheduleChangedSound(ctx, repeatCount = 1)
+                    ScheduleAlertKind.NONE -> Unit
                 }
                 scheduleOk = true
                 break
@@ -204,5 +227,12 @@ fun loadDays(ctx: Context): List<Day> = try {
     emptyList()
 }
 
-fun currentDay(days: List<Day>, nowMs: Long): Day? =
-    days.firstOrNull { nowMs >= it.fromMs && nowMs < it.toMs }
+fun currentDay(days: List<Day>, nowMs: Long): Day? {
+    val today = Instant.ofEpochMilli(nowMs).atZone(KYIV).toLocalDate()
+    return days.firstOrNull { it.date == today }
+}
+
+fun tomorrowDay(days: List<Day>, nowMs: Long): Day? {
+    val tomorrow = Instant.ofEpochMilli(nowMs).atZone(KYIV).toLocalDate().plusDays(1)
+    return days.firstOrNull { it.date == tomorrow }
+}

@@ -36,4 +36,23 @@
         android:textColor="#FFFFFF"
         android:textSize="12sp"
         android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/forecast"
+        android:layout_width="wrap_content"
+        android:layout_height="30dp"
+        android:layout_alignParentEnd="true"
+        android:layout_alignParentTop="true"
+        android:layout_marginTop="3dp"
+        android:layout_marginEnd="3dp"
+        android:background="@drawable/bg_forecast_btn"
+        android:gravity="center"
+        android:minWidth="38dp"
+        android:paddingStart="7dp"
+        android:paddingEnd="7dp"
+        android:text="+1Д"
+        android:textColor="#FFFFFF"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
 </RelativeLayout>

@@ -10,6 +10,9 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.View
 import android.widget.RemoteViews
 import androidx.work.Data as WorkData
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -25,10 +28,53 @@ import java.util.concurrent.TimeUnit
 
 const val ACTION_REFRESH = "com.example.energy.REFRESH"
 const val ACTION_REDRAW = "com.example.energy.REDRAW"
+const val ACTION_TOGGLE_FORECAST = "com.example.energy.TOGGLE_FORECAST"
 private const val WORK_NAME = "energy_refresh"
 private const val MANUAL_WORK = "energy_manual"
 private const val MAX_CATCHUP_ATTEMPTS = 4
+private const val KEY_WIDGET_FORECAST_UNTIL = "widget_forecast_until_ms"
+private const val FORECAST_PREVIEW_MS = 10_000L
 private val FLAGS = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+private val forecastLock = Any()
+private val forecastHandler by lazy { Handler(Looper.getMainLooper()) }
+private var forecastRevertRunnable: Runnable? = null
+
+fun forecastBannerText(day: Day, hasConnectionWarning: Boolean = false): String {
+    val base = "Прогноз на завтра · ${formatShortDate(day.date)}"
+    return if (hasConnectionWarning) "$base · нет связи" else base
+}
+
+private fun widgetForecastUntilMs(ctx: Context): Long =
+    prefs(ctx).getLong(KEY_WIDGET_FORECAST_UNTIL, 0L)
+
+private fun setWidgetForecastUntilMs(ctx: Context, untilMs: Long) {
+    prefs(ctx).edit().putLong(KEY_WIDGET_FORECAST_UNTIL, untilMs).commit()
+}
+
+private fun clearWidgetForecast(ctx: Context) {
+    synchronized(forecastLock) {
+        forecastRevertRunnable?.let { forecastHandler.removeCallbacks(it) }
+        forecastRevertRunnable = null
+    }
+    if (prefs(ctx).contains(KEY_WIDGET_FORECAST_UNTIL)) {
+        prefs(ctx).edit().remove(KEY_WIDGET_FORECAST_UNTIL).commit()
+    }
+}
+
+private fun scheduleForecastRevert(ctx: Context, delayMs: Long) {
+    val appCtx = ctx.applicationContext
+    val r = Runnable {
+        clearWidgetForecast(appCtx)
+        if (hasWidgets(appCtx)) {
+            updateAll(appCtx)
+        }
+    }
+    synchronized(forecastLock) {
+        forecastRevertRunnable?.let { forecastHandler.removeCallbacks(it) }
+        forecastRevertRunnable = r
+        forecastHandler.postDelayed(r, delayMs.coerceAtLeast(100L))
+    }
+}
 
 class EnergyWidget : AppWidgetProvider() {
     override fun onUpdate(ctx: Context, mgr: AppWidgetManager, ids: IntArray) {
@@ -53,6 +99,18 @@ class EnergyWidget : AppWidgetProvider() {
                     .setInputData(WorkData.Builder().putBoolean(KEY_WORK_MANUAL, true).build())
                     .build()
                 WorkManager.getInstance(ctx).enqueueUniqueWork(MANUAL_WORK, ExistingWorkPolicy.REPLACE, req)
+            }
+            ACTION_TOGGLE_FORECAST -> {
+                val now = System.currentTimeMillis()
+                val tomorrow = tomorrowDay(loadDays(ctx), now)
+                if (tomorrow == null || now < widgetForecastUntilMs(ctx)) {
+                    clearWidgetForecast(ctx)
+                    updateAll(ctx)
+                } else {
+                    setWidgetForecastUntilMs(ctx, now + FORECAST_PREVIEW_MS)
+                    updateAll(ctx)
+                    scheduleForecastRevert(ctx, FORECAST_PREVIEW_MS)
+                }
             }
             ACTION_REDRAW,
             Intent.ACTION_TIME_CHANGED,
@@ -87,6 +145,7 @@ fun cancelBackgroundWork(ctx: Context) {
     wm.cancelUniqueWork(MANUAL_WORK)
     wm.cancelUniqueWork(UPDATE_WORK)
     wm.cancelUniqueWork(CATCHUP_WORK)
+    clearWidgetForecast(ctx)
     cancelRedraw(ctx)
 }
 
@@ -155,24 +214,54 @@ fun renderWidget(ctx: Context, mgr: AppWidgetManager, id: Int) {
 
     val now = System.currentTimeMillis()
     val p = activeProfile(ctx)
-    val day = currentDay(loadDays(ctx), now)
+    val days = loadDays(ctx)
+    val today = currentDay(days, now)
+    val tomorrow = tomorrowDay(days, now)
+    val hasTomorrow = tomorrow != null
+    val until = widgetForecastUntilMs(ctx)
+    val showingForecast = hasTomorrow && now < until
+    if (until > 0L && !showingForecast) {
+        clearWidgetForecast(ctx)
+    }
 
+    val warn = warningText(ctx)
     val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
-    drawDial(
-        Canvas(bmp), px.toFloat(), day, p.gpvId, now,
-        badgesFor(day, now, p),
-        warning = warningText(ctx),
-        emergency = currentEmergency(ctx, now, p.houseId),
-        info = infoLines(ctx, p),
-        mode12 = p.mode12,
-        dark = isDarkTheme(ctx, p.theme)
-    )
+    if (showingForecast && tomorrow != null) {
+        drawDial(
+            Canvas(bmp), px.toFloat(), tomorrow, p.gpvId, now,
+            badges = emptyList(),
+            warning = null,
+            emergency = null,
+            info = infoLines(ctx, p),
+            mode12 = p.mode12,
+            dark = isDarkTheme(ctx, p.theme),
+            showHand = false,
+            banner = forecastBannerText(tomorrow, hasConnectionWarning = warn != null)
+        )
+    } else {
+        drawDial(
+            Canvas(bmp), px.toFloat(), today, p.gpvId, now,
+            badgesFor(today, now, p),
+            warning = warn,
+            emergency = currentEmergency(ctx, now, p.houseId),
+            info = infoLines(ctx, p),
+            mode12 = p.mode12,
+            dark = isDarkTheme(ctx, p.theme)
+        )
+    }
 
     val views = RemoteViews(ctx.packageName, R.layout.widget_energy)
     views.setImageViewBitmap(R.id.dial, bmp)
     views.setTextViewText(R.id.updated, updatedText(ctx))
+    views.setViewVisibility(R.id.forecast, if (hasTomorrow) View.VISIBLE else View.GONE)
+    views.setInt(
+        R.id.forecast,
+        "setBackgroundResource",
+        if (showingForecast) R.drawable.bg_forecast_btn_active else R.drawable.bg_forecast_btn
+    )
     views.setOnClickPendingIntent(R.id.dial, pendingActivity(ctx, MainActivity::class.java, 10))
     views.setOnClickPendingIntent(R.id.refresh, pendingRefresh(ctx))
+    views.setOnClickPendingIntent(R.id.forecast, pendingToggleForecast(ctx))
     mgr.updateAppWidget(id, views)
 }
 
@@ -193,8 +282,15 @@ private fun pendingRedraw(ctx: Context): PendingIntent =
         FLAGS
     )
 
+private fun pendingToggleForecast(ctx: Context): PendingIntent =
+    PendingIntent.getBroadcast(
+        ctx, 14,
+        Intent(ctx, EnergyWidget::class.java).setAction(ACTION_TOGGLE_FORECAST),
+        FLAGS
+    )
+
 // Ближайшее событие, когда нужно локально перерисовать виджет (без сетевых запросов):
-// четверть часа (:00/:15/:30/:45), полночь по Киеву или начало/окончание аварии активного дома.
+// четверть часа (:00/:15/:30/:45), полночь по Киеву, завершение показа прогноза или начало/окончание аварии.
 fun nextRedrawAtMs(ctx: Context, nowMs: Long = System.currentTimeMillis()): Long {
     val z = Instant.ofEpochMilli(nowMs).atZone(KYIV)
     val nextQuarterMin = ((z.minute / 15) + 1) * 15
@@ -209,6 +305,11 @@ fun nextRedrawAtMs(ctx: Context, nowMs: Long = System.currentTimeMillis()): Long
     val emBoundary = nextEmergencyBoundaryMs(ctx, nowMs, activeProfile(ctx).houseId)
     if (emBoundary != null) {
         target = minOf(target, emBoundary + 1_000L)
+    }
+    val forecastUntil = widgetForecastUntilMs(ctx)
+    if (forecastUntil > nowMs) {
+        target = minOf(target, forecastUntil + 200L)
+        return target.coerceAtLeast(nowMs + 1_000L)
     }
     return target.coerceAtLeast(nowMs + 5_000L)
 }
