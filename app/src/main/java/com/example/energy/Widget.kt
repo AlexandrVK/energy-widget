@@ -14,10 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.widget.RemoteViews
-import androidx.work.Data as WorkData
 import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.ExistingWorkPolicy
-import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.Worker
 import androidx.work.WorkManager
@@ -25,6 +22,7 @@ import androidx.work.WorkerParameters
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 const val ACTION_REFRESH = "com.example.energy.REFRESH"
 const val ACTION_REDRAW = "com.example.energy.REDRAW"
@@ -33,9 +31,14 @@ private const val WORK_NAME = "energy_refresh"
 private const val MANUAL_WORK = "energy_manual"
 private const val MAX_CATCHUP_ATTEMPTS = 4
 private const val KEY_WIDGET_FORECAST_UNTIL = "widget_forecast_until_ms"
+private const val KEY_WIDGET_REFRESHING_UNTIL = "widget_refreshing_until_ms"
 private const val FORECAST_PREVIEW_MS = 10_000L
+private const val REFRESH_INDICATOR_TIMEOUT_MS = 25_000L
+private const val MIN_REFRESH_VISUAL_MS = 350L
+private const val GO_ASYNC_MAX_MS = 8_000L
 private val FLAGS = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
 private val forecastLock = Any()
+private val refreshLock = Any()
 private val forecastHandler by lazy { Handler(Looper.getMainLooper()) }
 private var forecastRevertRunnable: Runnable? = null
 
@@ -58,6 +61,22 @@ private fun clearWidgetForecast(ctx: Context) {
     }
     if (prefs(ctx).contains(KEY_WIDGET_FORECAST_UNTIL)) {
         prefs(ctx).edit().remove(KEY_WIDGET_FORECAST_UNTIL).commit()
+    }
+}
+
+private fun widgetRefreshingUntilMs(ctx: Context): Long =
+    prefs(ctx).getLong(KEY_WIDGET_REFRESHING_UNTIL, 0L)
+
+private fun isWidgetRefreshing(ctx: Context, nowMs: Long = System.currentTimeMillis()): Boolean =
+    nowMs < widgetRefreshingUntilMs(ctx)
+
+private fun setWidgetRefreshingUntilMs(ctx: Context, untilMs: Long) {
+    prefs(ctx).edit().putLong(KEY_WIDGET_REFRESHING_UNTIL, untilMs).commit()
+}
+
+private fun clearWidgetRefreshing(ctx: Context) {
+    if (prefs(ctx).contains(KEY_WIDGET_REFRESHING_UNTIL)) {
+        prefs(ctx).edit().remove(KEY_WIDGET_REFRESHING_UNTIL).commit()
     }
 }
 
@@ -95,10 +114,53 @@ class EnergyWidget : AppWidgetProvider() {
         // Загрузку делаем в WorkManager: у broadcast-обработчика короткое время работы
         when (intent.action) {
             ACTION_REFRESH -> {
-                val req = OneTimeWorkRequestBuilder<RefreshWorker>()
-                    .setInputData(WorkData.Builder().putBoolean(KEY_WORK_MANUAL, true).build())
-                    .build()
-                WorkManager.getInstance(ctx).enqueueUniqueWork(MANUAL_WORK, ExistingWorkPolicy.REPLACE, req)
+                val appCtx = ctx.applicationContext
+                val startedAt = System.currentTimeMillis()
+                val started = synchronized(refreshLock) {
+                    if (isWidgetRefreshing(appCtx, startedAt)) {
+                        false
+                    } else {
+                        setWidgetRefreshingUntilMs(appCtx, startedAt + REFRESH_INDICATOR_TIMEOUT_MS)
+                        true
+                    }
+                }
+                if (!started) return
+                // Сразу рисуем нажатое состояние кнопки обновления на виджете
+                updateAll(appCtx)
+
+                // Прямой фоновый поток + goAsync: работает мгновенно без задержек JobScheduler/WorkManager
+                val pending = goAsync()
+                val finished = AtomicBoolean(false)
+                val finishOnce = Runnable {
+                    if (finished.compareAndSet(false, true)) {
+                        try {
+                            pending.finish()
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+                forecastHandler.postDelayed(finishOnce, GO_ASYNC_MAX_MS)
+                Thread {
+                    try {
+                        val ok = refreshSchedule(appCtx)
+                        if (ok) cancelCatchup(appCtx) else refreshWhenOnline(appCtx)
+                        val elapsed = System.currentTimeMillis() - startedAt
+                        if (elapsed < MIN_REFRESH_VISUAL_MS) {
+                            try {
+                                Thread.sleep(MIN_REFRESH_VISUAL_MS - elapsed)
+                            } catch (_: InterruptedException) {
+                                Thread.currentThread().interrupt()
+                            }
+                        }
+                    } finally {
+                        synchronized(refreshLock) {
+                            clearWidgetRefreshing(appCtx)
+                        }
+                        updateAll(appCtx)
+                        forecastHandler.removeCallbacks(finishOnce)
+                        finishOnce.run()
+                    }
+                }.start()
             }
             ACTION_TOGGLE_FORECAST -> {
                 val now = System.currentTimeMillis()
@@ -146,6 +208,7 @@ fun cancelBackgroundWork(ctx: Context) {
     wm.cancelUniqueWork(UPDATE_WORK)
     wm.cancelUniqueWork(CATCHUP_WORK)
     clearWidgetForecast(ctx)
+    clearWidgetRefreshing(ctx)
     cancelRedraw(ctx)
 }
 
@@ -224,6 +287,12 @@ fun renderWidget(ctx: Context, mgr: AppWidgetManager, id: Int) {
         clearWidgetForecast(ctx)
     }
 
+    val refreshUntil = widgetRefreshingUntilMs(ctx)
+    val refreshing = now < refreshUntil
+    if (refreshUntil > 0L && !refreshing) {
+        clearWidgetRefreshing(ctx)
+    }
+
     val warn = warningText(ctx)
     val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
     if (showingForecast && tomorrow != null) {
@@ -231,7 +300,7 @@ fun renderWidget(ctx: Context, mgr: AppWidgetManager, id: Int) {
             Canvas(bmp), px.toFloat(), tomorrow, p.gpvId, now,
             badges = emptyList(),
             warning = null,
-            emergency = null,
+            emergencies = emptyList(),
             info = infoLines(ctx, p),
             mode12 = p.mode12,
             dark = isDarkTheme(ctx, p.theme),
@@ -243,7 +312,7 @@ fun renderWidget(ctx: Context, mgr: AppWidgetManager, id: Int) {
             Canvas(bmp), px.toFloat(), today, p.gpvId, now,
             badgesFor(today, now, p),
             warning = warn,
-            emergency = currentEmergency(ctx, now, p.houseId),
+            emergencies = activeEmergencies(ctx, now, p.houseId),
             info = infoLines(ctx, p),
             mode12 = p.mode12,
             dark = isDarkTheme(ctx, p.theme)
@@ -252,7 +321,22 @@ fun renderWidget(ctx: Context, mgr: AppWidgetManager, id: Int) {
 
     val views = RemoteViews(ctx.packageName, R.layout.widget_energy)
     views.setImageViewBitmap(R.id.dial, bmp)
-    views.setTextViewText(R.id.updated, updatedText(ctx))
+    val baseUpdated = updatedText(ctx)
+    val shownUpdated = if (refreshing) {
+        if (baseUpdated == "--:--") "…" else "$baseUpdated…"
+    } else {
+        baseUpdated
+    }
+    views.setTextViewText(R.id.updated, shownUpdated)
+    views.setInt(
+        R.id.refresh_box,
+        "setBackgroundResource",
+        if (refreshing) R.drawable.bg_refresh_pressed else android.R.color.transparent
+    )
+    views.setImageViewResource(
+        R.id.refresh,
+        if (refreshing) R.drawable.ic_refresh_pressed else R.drawable.ic_refresh_outlined
+    )
     views.setViewVisibility(R.id.forecast, if (hasTomorrow) View.VISIBLE else View.GONE)
     views.setInt(
         R.id.forecast,
@@ -260,7 +344,7 @@ fun renderWidget(ctx: Context, mgr: AppWidgetManager, id: Int) {
         if (showingForecast) R.drawable.bg_forecast_btn_active else R.drawable.bg_forecast_btn
     )
     views.setOnClickPendingIntent(R.id.dial, pendingActivity(ctx, MainActivity::class.java, 10))
-    views.setOnClickPendingIntent(R.id.refresh, pendingRefresh(ctx))
+    views.setOnClickPendingIntent(R.id.refresh_box, pendingRefresh(ctx))
     views.setOnClickPendingIntent(R.id.forecast, pendingToggleForecast(ctx))
     mgr.updateAppWidget(id, views)
 }
@@ -311,8 +395,17 @@ fun nextRedrawAtMs(ctx: Context, nowMs: Long = System.currentTimeMillis()): Long
         target = minOf(target, emBoundary + 1_000L)
     }
     val forecastUntil = widgetForecastUntilMs(ctx)
+    val refreshUntil = widgetRefreshingUntilMs(ctx)
+    var hasShortTimer = false
     if (forecastUntil > nowMs) {
         target = minOf(target, forecastUntil + 200L)
+        hasShortTimer = true
+    }
+    if (refreshUntil > nowMs) {
+        target = minOf(target, refreshUntil + 200L)
+        hasShortTimer = true
+    }
+    if (hasShortTimer) {
         return target.coerceAtLeast(nowMs + 1_000L)
     }
     return target.coerceAtLeast(nowMs + 5_000L)

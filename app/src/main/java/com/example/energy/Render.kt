@@ -2,10 +2,13 @@ package com.example.energy
 
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Shader
 import java.time.Instant
+import java.time.LocalDate
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -27,7 +30,7 @@ private fun rad(deg: Float): Double = Math.toRadians(deg.toDouble())
 // mode12 = true: 12 часов, два кольца: внешнее 12:00–24:00, внутреннее 00:00–12:00.
 fun drawDial(
     c: Canvas, size: Float, day: Day?, gpvId: Int, nowMs: Long,
-    badges: List<String>, warning: String? = null, emergency: Emergency? = null,
+    badges: List<String>, warning: String? = null, emergencies: List<Emergency> = emptyList(),
     info: List<String> = emptyList(), mode12: Boolean = false, dark: Boolean = false,
     showHand: Boolean = true, banner: String? = null, bannerColor: Int = 0xFF1565C0.toInt()
 ) {
@@ -35,10 +38,19 @@ fun drawDial(
     val cy = size / 2f
     val r = size / 2f * 0.96f
     val dialBg = if (dark) 0xFF1E1E1E.toInt() else Color.WHITE
+    val dayDate = day?.date ?: Instant.ofEpochMilli(nowMs).atZone(KYIV).toLocalDate()
+    val emRanges = emergencyMinuteRanges(emergencies, dayDate)
 
     c.drawCircle(cx, cy, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = dialBg })
 
-    if (mode12) drawRings12(c, cx, cy, r, day, gpvId, dark) else drawPie24(c, cx, cy, r, day, gpvId, dark)
+    if (mode12) {
+        drawRings12(c, cx, cy, r, day, gpvId, emRanges, dark)
+    } else {
+        drawPie24(c, cx, cy, r, day, gpvId, dark)
+        if (emRanges.isNotEmpty()) {
+            drawEmergencies24(c, cx, cy, r, emRanges)
+        }
+    }
     drawScale(c, cx, cy, r, mode12, dark)
 
     // Стрелка текущего времени по киевскому локальному времени (устойчиво к переводу часов)
@@ -104,33 +116,6 @@ fun drawDial(
         c.drawText(text, cx, rect.centerY() - (fg.descent() + fg.ascent()) / 2f, fg)
     }
 
-    // Аварийный баннер в центре: алый квадрат поверх плашек
-    if (emergency != null) {
-        val side = r * 0.66f
-        val sq = RectF(cx - side / 2f, cy - side / 2f, cx + side / 2f, cy + side / 2f)
-        c.drawRoundRect(sq, side * 0.08f, side * 0.08f,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFE02B2B.toInt() })
-        val title = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textAlign = Paint.Align.CENTER
-            textSize = side * 0.13f
-            isFakeBoldText = true
-        }
-        val body = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textAlign = Paint.Align.CENTER
-            textSize = side * 0.10f
-        }
-        val lines = listOf("АВАРИЯ", "до ${kyivTime(emergency.finishMs)}") +
-            wrap(emergency.reason, body, side * 0.86f, 4)
-        val lineH = side * 0.13f
-        var y = cy - (lines.size * lineH) / 2f + lineH * 0.8f
-        lines.forEachIndexed { i, s ->
-            c.drawText(s, cx, y, if (i < 2) title else body)
-            y += lineH
-        }
-    }
-
     // Нижняя полоса: баннер прогноза на завтра или предупреждение о потере связи
     val bottomText = banner ?: warning
     if (bottomText != null) {
@@ -161,17 +146,116 @@ private fun drawPie24(c: Canvas, cx: Float, cy: Float, r: Float, day: Day?, gpvI
     }
 }
 
-// 12 часов: два кольца по 24 получаса (каждый 15°)
-private fun drawRings12(c: Canvas, cx: Float, cy: Float, r: Float, day: Day?, gpvId: Int, dark: Boolean) {
+// Интервалы аварий в минутах [0..1440] в пределах суток dayDate по Киеву
+private fun emergencyMinuteRanges(emergencies: List<Emergency>, dayDate: LocalDate): List<Pair<Float, Float>> {
+    if (emergencies.isEmpty()) return emptyList()
+    val dayStartMs = dayDate.atStartOfDay(KYIV).toInstant().toEpochMilli()
+    val dayEndMs = dayDate.plusDays(1).atStartOfDay(KYIV).toInstant().toEpochMilli()
+    val out = ArrayList<Pair<Float, Float>>()
+    for (e in emergencies) {
+        val sMs = maxOf(e.startMs, dayStartMs)
+        val eMs = minOf(e.finishMs, dayEndMs)
+        if (eMs <= sMs) continue
+        val startMin = if (sMs == dayStartMs) 0f else {
+            val z = Instant.ofEpochMilli(sMs).atZone(KYIV)
+            z.hour * 60f + z.minute + z.second / 60f
+        }
+        val endMin = if (eMs == dayEndMs) 1440f else {
+            val z = Instant.ofEpochMilli(eMs).atZone(KYIV)
+            z.hour * 60f + z.minute + z.second / 60f
+        }
+        if (endMin > startMin) {
+            out += Pair(startMin.coerceIn(0f, 1440f), endMin.coerceIn(0f, 1440f))
+        }
+    }
+    return out
+}
+
+// Красно-жёлтая диагональная штриховка для секторов аварий
+private fun emergencyStripePaint(r: Float): Paint {
+    val stripe = (r * 0.085f).coerceAtLeast(8f)
+    return Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        shader = LinearGradient(
+            0f, 0f, stripe, stripe,
+            intArrayOf(
+                0xFFD32F2F.toInt(), 0xFFD32F2F.toInt(),
+                0xFFFFC107.toInt(), 0xFFFFC107.toInt()
+            ),
+            floatArrayOf(0f, 0.5f, 0.5f, 1f),
+            Shader.TileMode.REPEAT
+        )
+    }
+}
+
+private fun emergencyBorderPaint(r: Float): Paint =
+    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = (r * 0.012f).coerceAtLeast(1.5f)
+        color = 0xFF8E0000.toInt()
+    }
+
+// 24 часа: сектора аварий диаметром чуть меньше основной диаграммы (0.64r вместо 0.74r)
+private fun drawEmergencies24(c: Canvas, cx: Float, cy: Float, r: Float, ranges: List<Pair<Float, Float>>) {
+    val rEm = r * 0.64f
+    val box = RectF(cx - rEm, cy - rEm, cx + rEm, cy + rEm)
+    val fill = emergencyStripePaint(r)
+    val border = emergencyBorderPaint(r)
+    for ((startMin, endMin) in ranges) {
+        val startAngle = -90f + startMin / 1440f * 360f
+        val sweep = (endMin - startMin) / 1440f * 360f
+        if (sweep >= 359.9f) {
+            c.drawCircle(cx, cy, rEm, fill)
+            c.drawCircle(cx, cy, rEm, border)
+        } else {
+            c.drawArc(box, startAngle, sweep, true, fill)
+            c.drawArc(box, startAngle, sweep, true, border)
+        }
+    }
+}
+
+// Кольцевой сектор для аварии в 12-часовом режиме
+private fun drawRingArc(
+    c: Canvas, cx: Float, cy: Float, rOut: Float, rIn: Float,
+    startAngle: Float, sweep: Float, fill: Paint, border: Paint
+) {
+    if (sweep >= 359.9f) {
+        val path = Path().apply {
+            fillType = Path.FillType.EVEN_ODD
+            addCircle(cx, cy, rOut, Path.Direction.CW)
+            addCircle(cx, cy, rIn, Path.Direction.CW)
+        }
+        c.drawPath(path, fill)
+        c.drawCircle(cx, cy, rOut, border)
+        c.drawCircle(cx, cy, rIn, border)
+        return
+    }
+    val outerBox = RectF(cx - rOut, cy - rOut, cx + rOut, cy + rOut)
+    val innerBox = RectF(cx - rIn, cy - rIn, cx + rIn, cy + rIn)
+    val path = Path().apply {
+        arcTo(outerBox, startAngle, sweep, true)
+        arcTo(innerBox, startAngle + sweep, -sweep, false)
+        close()
+    }
+    c.drawPath(path, fill)
+    c.drawPath(path, border)
+}
+
+// 12 часов: два кольца по 24 получаса (каждый 15°); сектора аварий чуть меньше по внешнему радиусу кольца
+private fun drawRings12(
+    c: Canvas, cx: Float, cy: Float, r: Float, day: Day?, gpvId: Int,
+    emRanges: List<Pair<Float, Float>>, dark: Boolean
+) {
     val textSize = r * 0.085f
-    ring(c, cx, cy, r * 0.74f, r * 0.52f, 24, day, gpvId, "12:00–24:00", textSize, dark)
-    ring(c, cx, cy, r * 0.49f, r * 0.27f, 0, day, gpvId, "00:00–12:00", textSize, dark)
+    ring(c, cx, cy, r, r * 0.74f, r * 0.52f, 24, day, gpvId, "12:00–24:00", textSize, emRanges, 720f, 1440f, dark)
+    ring(c, cx, cy, r, r * 0.49f, r * 0.27f, 0, day, gpvId, "00:00–12:00", textSize, emRanges, 0f, 720f, dark)
 }
 
 // Кольцо: сектора от rIn до rOut, внутри фон циферблата. offset — первый получас кольца.
 private fun ring(
-    c: Canvas, cx: Float, cy: Float, rOut: Float, rIn: Float, offset: Int,
-    day: Day?, gpvId: Int, label: String, textSize: Float, dark: Boolean
+    c: Canvas, cx: Float, cy: Float, rDial: Float, rOut: Float, rIn: Float, offset: Int,
+    day: Day?, gpvId: Int, label: String, textSize: Float,
+    emRanges: List<Pair<Float, Float>>, minStart: Float, minEnd: Float, dark: Boolean
 ) {
     val box = RectF(cx - rOut, cy - rOut, cx + rOut, cy + rOut)
     val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -181,6 +265,21 @@ private fun ring(
     }
     val innerBg = if (dark) 0xFF1E1E1E.toInt() else Color.WHITE
     c.drawCircle(cx, cy, rIn, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = innerBg })
+
+    if (emRanges.isNotEmpty()) {
+        val rEmOut = rOut - (rOut - rIn) * 0.22f
+        val fill = emergencyStripePaint(rDial)
+        val border = emergencyBorderPaint(rDial)
+        for ((s, e) in emRanges) {
+            val a = maxOf(s, minStart)
+            val b = minOf(e, minEnd)
+            if (b <= a) continue
+            val startAngle = -90f + (a - minStart) / 720f * 360f
+            val sweep = (b - a) / 720f * 360f
+            drawRingArc(c, cx, cy, rEmOut, rIn, startAngle, sweep, fill, border)
+        }
+    }
+
     drawArcText(c, label, cx, cy, (rOut + rIn) / 2f, textSize, dark)
 }
 
@@ -287,26 +386,4 @@ private fun drawHand(c: Canvas, cx: Float, cy: Float, r: Float, angleDeg: Float,
     c.drawPath(path, edge)
     c.drawCircle(cx, cy, r * 0.045f, fill)
     c.drawCircle(cx, cy, r * 0.045f, edge)
-}
-
-// Переносит текст по словам в maxW; при превышении числа строк последнюю обрезает
-private fun wrap(text: String, p: Paint, maxW: Float, maxLines: Int): List<String> {
-    val lines = mutableListOf<String>()
-    var cur = ""
-    for (word in text.split(" ").filter { it.isNotEmpty() }) {
-        val cand = if (cur.isEmpty()) word else "$cur $word"
-        if (p.measureText(cand) <= maxW) {
-            cur = cand
-        } else {
-            if (cur.isNotEmpty()) lines += cur
-            cur = word
-        }
-    }
-    if (cur.isNotEmpty()) lines += cur
-    if (lines.size > maxLines) {
-        val kept = lines.take(maxLines).toMutableList()
-        kept[maxLines - 1] = kept[maxLines - 1].dropLast(1) + "…"
-        return kept
-    }
-    return lines
 }

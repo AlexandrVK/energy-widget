@@ -243,12 +243,15 @@ fun storedEmergencies(
     return parseStoredEmergencies(raw)
 }
 
-// Текущая авария активного дома из сохранённых данных; null, если её нет или она уже закончилась
-fun currentEmergency(
+// Все актуальные (текущие и предстоящие) аварии активного дома
+fun activeEmergencies(
     ctx: Context,
     nowMs: Long,
     houseId: Int = activeProfile(ctx).houseId
-): Emergency? = activeEmergency(storedEmergencies(ctx, houseId), nowMs)
+): List<Emergency> =
+    storedEmergencies(ctx, houseId)
+        .filter { it.finishMs > nowMs }
+        .sortedBy { it.startMs }
 
 // Ближайшая граница начала или окончания аварии после nowMs (для локальной перерисовки виджета)
 fun nextEmergencyBoundaryMs(
@@ -267,4 +270,10 @@ fun nextEmergencyBoundaryMs(
 fun kyivTime(ms: Long): String {
     val z = Instant.ofEpochMilli(ms).atZone(KYIV)
     return "%02d:%02d".format(z.hour, z.minute)
+}
+
+fun formatEmergencyBound(ms: Long, baseDate: LocalDate): String {
+    val z = Instant.ofEpochMilli(ms).atZone(KYIV)
+    val time = "%02d:%02d".format(z.hour, z.minute)
+    return if (z.toLocalDate() == baseDate) time else "${formatShortDate(z.toLocalDate())} $time"
 }

@@ -9,33 +9,41 @@
         android:layout_height="match_parent"
         android:scaleType="fitCenter" />
 
-    <ImageView
-        android:id="@+id/refresh"
-        android:layout_width="36dp"
+    <LinearLayout
+        android:id="@+id/refresh_box"
+        android:layout_width="wrap_content"
         android:layout_height="36dp"
         android:layout_alignParentStart="true"
         android:layout_alignParentTop="true"
-        android:padding="4dp"
-        android:scaleType="fitCenter"
-        android:src="@drawable/ic_refresh_outlined" />
-
-    <TextView
-        android:id="@+id/updated"
-        android:layout_width="wrap_content"
-        android:layout_height="36dp"
-        android:layout_alignParentTop="true"
-        android:layout_toEndOf="@id/refresh"
         android:gravity="center_vertical"
+        android:orientation="horizontal"
         android:paddingStart="2dp"
-        android:paddingEnd="6dp"
-        android:shadowColor="#FF000000"
-        android:shadowDx="0"
-        android:shadowDy="0"
-        android:shadowRadius="3"
-        android:text="--:--"
-        android:textColor="#FFFFFF"
-        android:textSize="12sp"
-        android:textStyle="bold" />
+        android:paddingEnd="6dp">
+
+        <ImageView
+            android:id="@+id/refresh"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:padding="3dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_refresh_outlined" />
+
+        <TextView
+            android:id="@+id/updated"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:paddingStart="2dp"
+            android:paddingEnd="2dp"
+            android:shadowColor="#FF000000"
+            android:shadowDx="0"
+            android:shadowDy="0"
+            android:shadowRadius="3"
+            android:text="--:--"
+            android:textColor="#FFFFFF"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+    </LinearLayout>
 
     <TextView
         android:id="@+id/forecast"

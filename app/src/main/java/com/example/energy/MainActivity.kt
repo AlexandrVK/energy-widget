@@ -17,6 +17,7 @@ import android.widget.Button
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.time.Instant
 import kotlin.math.atan2
 import kotlin.math.sqrt
 
@@ -28,7 +29,7 @@ class DialView(ctx: Context) : View(ctx) {
     var gpvId = -1
     var badges: List<String> = emptyList()
     var warning: String? = null
-    var emergency: Emergency? = null
+    var emergencies: List<Emergency> = emptyList()
     var info: List<String> = emptyList()
     var showHand = true
     var banner: String? = null
@@ -41,7 +42,7 @@ class DialView(ctx: Context) : View(ctx) {
             c, s, day, gpvId, System.currentTimeMillis(),
             badges = badges,
             warning = warning,
-            emergency = emergency,
+            emergencies = emergencies,
             info = info,
             mode12 = mode12,
             dark = dark,
@@ -277,7 +278,7 @@ class MainActivity : Activity() {
             dial.gpvId = p.gpvId
             dial.badges = emptyList()
             dial.warning = null
-            dial.emergency = null
+            dial.emergencies = emptyList()
             dial.info = infoLines(this, p)
             dial.mode12 = p.mode12
             dial.dark = dark
@@ -293,7 +294,7 @@ class MainActivity : Activity() {
             dial.gpvId = p.gpvId
             dial.badges = badgesFor(today, now, p)
             dial.warning = warn
-            dial.emergency = currentEmergency(this, now, p.houseId)
+            dial.emergencies = activeEmergencies(this, now, p.houseId)
             dial.info = infoLines(this, p)
             dial.mode12 = p.mode12
             dial.dark = dark
@@ -321,32 +322,76 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    // Показывает весь непрерывный отрезок того же статуса, в который попал тап
+    // Показывает непрерывный отрезок планового статуса и попадающие на этот сектор аварии
     private fun showSlot(i: Int) {
-        val day = dial.day ?: return
+        val day = dial.day
+        val dayDate = day?.date ?: Instant.ofEpochMilli(System.currentTimeMillis()).atZone(KYIV).toLocalDate()
+        val slotStartMs = dayDate.atTime(i / 2, (i % 2) * 30).atZone(KYIV).toInstant().toEpochMilli()
+        val slotEndMs = if (i + 1 < SLOTS) {
+            dayDate.atTime((i + 1) / 2, ((i + 1) % 2) * 30).atZone(KYIV).toInstant().toEpochMilli()
+        } else {
+            dayDate.plusDays(1).atStartOfDay(KYIV).toInstant().toEpochMilli()
+        }
+        val hitEmergencies = dial.emergencies.filter { it.startMs < slotEndMs && it.finishMs > slotStartMs }
+
+        if (day == null && hitEmergencies.isEmpty()) return
         val p = activeProfile(this)
-        if (p.gpvId < 0) {
+        if (p.gpvId < 0 && hitEmergencies.isEmpty()) {
             AlertDialog.Builder(this)
                 .setMessage("Группа не выбрана")
                 .setPositiveButton("OK", null)
                 .show()
             return
         }
-        val status = day.statusAt(p.gpvId, i)
-        var first = i
-        while (first > 0 && day.statusAt(p.gpvId, first - 1) == status) first--
-        var last = i
-        while (last < SLOTS - 1 && day.statusAt(p.gpvId, last + 1) == status) last++
-        val text = when (status) {
-            PowerStatus.POWER_ON -> "свет есть"
-            PowerStatus.POSSIBLE -> "возможно отключение"
-            PowerStatus.OUTAGE -> "отключение"
-        }
+
         val title = p.gpvName.ifEmpty { "ГПВ" }
-        val dateSuffix = if (showingForecast) " · завтра (${formatShortDate(day.date)})" else ""
+        val status = if (day != null && p.gpvId >= 0) day.statusAt(p.gpvId, i) else null
+        var first = i
+        var last = i
+        if (day != null && status != null) {
+            while (first > 0 && day.statusAt(p.gpvId, first - 1) == status) first--
+            while (last < SLOTS - 1 && day.statusAt(p.gpvId, last + 1) == status) last++
+        }
+
+        if (hitEmergencies.isEmpty()) {
+            val text = when (status) {
+                PowerStatus.POWER_ON -> "свет есть"
+                PowerStatus.POSSIBLE -> "возможно отключение"
+                PowerStatus.OUTAGE -> "отключение"
+                null -> return
+            }
+            val dateSuffix = if (showingForecast && day != null) " · завтра (${formatShortDate(day.date)})" else ""
+            AlertDialog.Builder(this)
+                .setTitle("${slotTime(first)} – ${slotTime(last + 1)}$dateSuffix")
+                .setMessage("$title: $text")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+
+        val dialogTitle = when (status) {
+            PowerStatus.OUTAGE -> "Плановое отключение и авария"
+            PowerStatus.POSSIBLE -> "Возможно отключение и авария"
+            else -> "Авария"
+        }
+        val parts = ArrayList<String>()
+        if (status != null) {
+            val planLine = when (status) {
+                PowerStatus.OUTAGE -> "Плановое отключение ($title): с ${slotTime(first)} по ${slotTime(last + 1)}"
+                PowerStatus.POSSIBLE -> "Возможно отключение ($title): с ${slotTime(first)} по ${slotTime(last + 1)}"
+                PowerStatus.POWER_ON -> "По графику ($title): свет есть с ${slotTime(first)} по ${slotTime(last + 1)}"
+            }
+            parts += planLine
+        }
+        for (em in hitEmergencies) {
+            val fromStr = formatEmergencyBound(em.startMs, dayDate)
+            val toStr = formatEmergencyBound(em.finishMs, dayDate)
+            val reasonPart = if (em.reason.isNotBlank()) "\nПричина: ${em.reason}" else ""
+            parts += "Авария: с $fromStr по $toStr$reasonPart"
+        }
         AlertDialog.Builder(this)
-            .setTitle("${slotTime(first)} – ${slotTime(last + 1)}$dateSuffix")
-            .setMessage("$title: $text")
+            .setTitle(dialogTitle)
+            .setMessage(parts.joinToString("\n\n"))
             .setPositiveButton("OK", null)
             .show()
     }
