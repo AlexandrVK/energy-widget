@@ -1,12 +1,15 @@
 package com.example.energy
 
 import android.app.AlarmManager
+import android.app.Application
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Bundle
@@ -14,6 +17,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.widget.RemoteViews
+import androidx.core.content.ContextCompat
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.Worker
@@ -36,11 +40,98 @@ private const val FORECAST_PREVIEW_MS = 10_000L
 private const val REFRESH_INDICATOR_TIMEOUT_MS = 25_000L
 private const val MIN_REFRESH_VISUAL_MS = 350L
 private const val GO_ASYNC_MAX_MS = 8_000L
+private const val UNLOCK_REFRESH_COOLDOWN_MS = 60_000L
 private val FLAGS = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
 private val forecastLock = Any()
 private val refreshLock = Any()
+private val unlockLock = Any()
 private val forecastHandler by lazy { Handler(Looper.getMainLooper()) }
 private var forecastRevertRunnable: Runnable? = null
+private var unlockReceiver: BroadcastReceiver? = null
+
+class EnergyApp : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        if (hasWidgets(this)) {
+            registerUnlockReceiver(this)
+        }
+    }
+}
+
+private fun registerUnlockReceiver(ctx: Context) {
+    val appCtx = ctx.applicationContext
+    synchronized(unlockLock) {
+        if (unlockReceiver != null) return
+        val r = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, intent: Intent) {
+                if (intent.action != Intent.ACTION_USER_PRESENT) return
+                if (!hasWidgets(appCtx)) {
+                    unregisterUnlockReceiver(appCtx)
+                    return
+                }
+                // Сразу корректируем положение стрелки на виджете
+                updateAll(appCtx)
+
+                val now = System.currentTimeMillis()
+                val lastPoll = maxOf(fetchedAt(appCtx), lastRefreshStartedAtMs())
+                if (isRefreshInFlight() || (now - lastPoll) < UNLOCK_REFRESH_COOLDOWN_MS) {
+                    return
+                }
+                if (!isOnline(appCtx)) return
+
+                markRefreshStarted()
+                val pending = goAsync()
+                val finished = AtomicBoolean(false)
+                val finishOnce = Runnable {
+                    if (finished.compareAndSet(false, true)) {
+                        try {
+                            pending.finish()
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+                forecastHandler.postDelayed(finishOnce, GO_ASYNC_MAX_MS)
+                Thread {
+                    try {
+                        val ok = refreshSchedule(appCtx)
+                        if (ok) cancelCatchup(appCtx) else refreshWhenOnline(appCtx)
+                    } finally {
+                        if (hasWidgets(appCtx)) {
+                            updateAll(appCtx)
+                        }
+                        forecastHandler.removeCallbacks(finishOnce)
+                        finishOnce.run()
+                    }
+                }.start()
+            }
+        }
+        try {
+            ContextCompat.registerReceiver(
+                appCtx,
+                r,
+                IntentFilter(Intent.ACTION_USER_PRESENT),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            unlockReceiver = r
+        } catch (_: Exception) {
+        }
+    }
+}
+
+private fun unregisterUnlockReceiver(ctx: Context) {
+    val appCtx = ctx.applicationContext
+    val r = synchronized(unlockLock) {
+        val prev = unlockReceiver
+        unlockReceiver = null
+        prev
+    }
+    if (r != null) {
+        try {
+            appCtx.unregisterReceiver(r)
+        } catch (_: Exception) {
+        }
+    }
+}
 
 fun forecastBannerText(day: Day, hasConnectionWarning: Boolean = false): String {
     val base = "Прогноз на завтра · ${formatShortDate(day.date)}"
@@ -209,6 +300,7 @@ fun cancelBackgroundWork(ctx: Context) {
     wm.cancelUniqueWork(CATCHUP_WORK)
     clearWidgetForecast(ctx)
     clearWidgetRefreshing(ctx)
+    unregisterUnlockReceiver(ctx)
     cancelRedraw(ctx)
 }
 
@@ -416,6 +508,7 @@ fun scheduleNextRedraw(ctx: Context) {
         cancelRedraw(ctx)
         return
     }
+    registerUnlockReceiver(ctx)
     val am = ctx.getSystemService(AlarmManager::class.java) ?: return
     am.setAndAllowWhileIdle(AlarmManager.RTC, nextRedrawAtMs(ctx), pendingRedraw(ctx))
 }

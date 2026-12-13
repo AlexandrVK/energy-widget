@@ -133,6 +133,10 @@ fun markRefreshStarted() {
     lastRefreshStartedMs = System.currentTimeMillis()
 }
 
+fun lastRefreshStartedAtMs(): Long = lastRefreshStartedMs
+
+fun isRefreshInFlight(): Boolean = inFlightRefreshes.get() > 0
+
 fun recentlyRefreshed(withinMs: Long = 10_000L): Boolean =
     inFlightRefreshes.get() > 0 || (System.currentTimeMillis() - lastRefreshStartedMs) < withinMs
 
