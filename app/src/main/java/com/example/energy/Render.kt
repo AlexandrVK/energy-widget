@@ -12,6 +12,18 @@ import java.time.LocalDate
 import kotlin.math.cos
 import kotlin.math.sin
 
+internal const val DIAL_RADIUS_RATIO = 0.96f
+internal const val DIAL_PIE_24_RATIO = 0.74f
+internal const val DIAL_EMERGENCY_24_RATIO = 0.64f
+internal const val DIAL_RING_OUTER_OUT = 0.74f
+internal const val DIAL_RING_OUTER_IN = 0.52f
+internal const val DIAL_RING_INNER_OUT = 0.49f
+internal const val DIAL_RING_INNER_IN = 0.27f
+internal const val DIAL_RING_EMERGENCY_INSET = 0.22f
+
+internal fun ringEmergencyOuterRadius(rIn: Float, rOut: Float): Float =
+    rOut - (rOut - rIn) * DIAL_RING_EMERGENCY_INSET
+
 private fun colorOf(s: PowerStatus): Int = when (s) {
     PowerStatus.POWER_ON -> 0xFF2E7D32.toInt()
     PowerStatus.POSSIBLE -> 0xFFF9A825.toInt()
@@ -36,7 +48,7 @@ fun drawDial(
 ) {
     val cx = size / 2f
     val cy = size / 2f
-    val r = size / 2f * 0.96f
+    val r = size / 2f * DIAL_RADIUS_RATIO
     val dialBg = if (dark) 0xFF1E1E1E.toInt() else Color.WHITE
     val dayDate = day?.date ?: Instant.ofEpochMilli(nowMs).atZone(KYIV).toLocalDate()
     val emRanges = emergencyMinuteRanges(emergencies, dayDate)
@@ -138,7 +150,7 @@ fun drawDial(
 // 24 часа: сектора от центра до 0.74r, каждый 7.5° (получас)
 private fun drawPie24(c: Canvas, cx: Float, cy: Float, r: Float, day: Day?, gpvId: Int, dark: Boolean) {
     val pie = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    val rPie = r * 0.74f
+    val rPie = r * DIAL_PIE_24_RATIO
     val box = RectF(cx - rPie, cy - rPie, cx + rPie, cy + rPie)
     for (i in 0 until SLOTS) {
         pie.color = statusColor(day, gpvId, i, dark)
@@ -146,29 +158,28 @@ private fun drawPie24(c: Canvas, cx: Float, cy: Float, r: Float, day: Day?, gpvI
     }
 }
 
+// Интервал одной аварии в минутах [0..1440] в пределах суток dayDate по Киеву
+internal fun emergencyMinuteRange(e: Emergency, dayDate: LocalDate): Pair<Float, Float>? {
+    val dayStartMs = dayDate.atStartOfDay(KYIV).toInstant().toEpochMilli()
+    val dayEndMs = dayDate.plusDays(1).atStartOfDay(KYIV).toInstant().toEpochMilli()
+    val sMs = maxOf(e.startMs, dayStartMs)
+    val eMs = minOf(e.finishMs, dayEndMs)
+    if (eMs <= sMs) return null
+    val startMin = if (sMs == dayStartMs) 0f else {
+        val z = Instant.ofEpochMilli(sMs).atZone(KYIV)
+        z.hour * 60f + z.minute + z.second / 60f
+    }
+    val endMin = if (eMs == dayEndMs) 1440f else {
+        val z = Instant.ofEpochMilli(eMs).atZone(KYIV)
+        z.hour * 60f + z.minute + z.second / 60f
+    }
+    return if (endMin > startMin) Pair(startMin.coerceIn(0f, 1440f), endMin.coerceIn(0f, 1440f)) else null
+}
+
 // Интервалы аварий в минутах [0..1440] в пределах суток dayDate по Киеву
 private fun emergencyMinuteRanges(emergencies: List<Emergency>, dayDate: LocalDate): List<Pair<Float, Float>> {
     if (emergencies.isEmpty()) return emptyList()
-    val dayStartMs = dayDate.atStartOfDay(KYIV).toInstant().toEpochMilli()
-    val dayEndMs = dayDate.plusDays(1).atStartOfDay(KYIV).toInstant().toEpochMilli()
-    val out = ArrayList<Pair<Float, Float>>()
-    for (e in emergencies) {
-        val sMs = maxOf(e.startMs, dayStartMs)
-        val eMs = minOf(e.finishMs, dayEndMs)
-        if (eMs <= sMs) continue
-        val startMin = if (sMs == dayStartMs) 0f else {
-            val z = Instant.ofEpochMilli(sMs).atZone(KYIV)
-            z.hour * 60f + z.minute + z.second / 60f
-        }
-        val endMin = if (eMs == dayEndMs) 1440f else {
-            val z = Instant.ofEpochMilli(eMs).atZone(KYIV)
-            z.hour * 60f + z.minute + z.second / 60f
-        }
-        if (endMin > startMin) {
-            out += Pair(startMin.coerceIn(0f, 1440f), endMin.coerceIn(0f, 1440f))
-        }
-    }
-    return out
+    return emergencies.mapNotNull { emergencyMinuteRange(it, dayDate) }
 }
 
 // Красно-жёлтая диагональная штриховка для секторов аварий
@@ -197,7 +208,7 @@ private fun emergencyBorderPaint(r: Float): Paint =
 
 // 24 часа: сектора аварий диаметром чуть меньше основной диаграммы (0.64r вместо 0.74r)
 private fun drawEmergencies24(c: Canvas, cx: Float, cy: Float, r: Float, ranges: List<Pair<Float, Float>>) {
-    val rEm = r * 0.64f
+    val rEm = r * DIAL_EMERGENCY_24_RATIO
     val box = RectF(cx - rEm, cy - rEm, cx + rEm, cy + rEm)
     val fill = emergencyStripePaint(r)
     val border = emergencyBorderPaint(r)
@@ -247,8 +258,8 @@ private fun drawRings12(
     emRanges: List<Pair<Float, Float>>, dark: Boolean
 ) {
     val textSize = r * 0.085f
-    ring(c, cx, cy, r, r * 0.74f, r * 0.52f, 24, day, gpvId, "12:00–24:00", textSize, emRanges, 720f, 1440f, dark)
-    ring(c, cx, cy, r, r * 0.49f, r * 0.27f, 0, day, gpvId, "00:00–12:00", textSize, emRanges, 0f, 720f, dark)
+    ring(c, cx, cy, r, r * DIAL_RING_OUTER_OUT, r * DIAL_RING_OUTER_IN, 24, day, gpvId, "12:00–24:00", textSize, emRanges, 720f, 1440f, dark)
+    ring(c, cx, cy, r, r * DIAL_RING_INNER_OUT, r * DIAL_RING_INNER_IN, 0, day, gpvId, "00:00–12:00", textSize, emRanges, 0f, 720f, dark)
 }
 
 // Кольцо: сектора от rIn до rOut, внутри фон циферблата. offset — первый получас кольца.
@@ -267,7 +278,7 @@ private fun ring(
     c.drawCircle(cx, cy, rIn, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = innerBg })
 
     if (emRanges.isNotEmpty()) {
-        val rEmOut = rOut - (rOut - rIn) * 0.22f
+        val rEmOut = ringEmergencyOuterRadius(rIn, rOut)
         val fill = emergencyStripePaint(rDial)
         val border = emergencyBorderPaint(rDial)
         for ((s, e) in emRanges) {

@@ -21,7 +21,7 @@ import java.time.Instant
 import kotlin.math.atan2
 import kotlin.math.sqrt
 
-// Полноэкранный циферблат: тап по зоне показывает отрезок того же статуса
+// Полноэкранный циферблат: тап по зоне графика показывает отрезок статуса, тап по полосатой зоне аварии — данные аварии
 class DialView(ctx: Context) : View(ctx) {
     var day: Day? = null
     var mode12 = false
@@ -34,6 +34,7 @@ class DialView(ctx: Context) : View(ctx) {
     var showHand = true
     var banner: String? = null
     var onSlot: ((Int) -> Unit)? = null
+    var onEmergency: ((List<Emergency>) -> Unit)? = null
 
     override fun onDraw(c: Canvas) {
         val s = minOf(width, height).toFloat()
@@ -51,23 +52,59 @@ class DialView(ctx: Context) : View(ctx) {
         )
     }
 
+    private fun hitEmergenciesAt(minute: Float): List<Emergency> {
+        if (emergencies.isEmpty()) return emptyList()
+        val dayDate = day?.date ?: Instant.ofEpochMilli(System.currentTimeMillis()).atZone(KYIV).toLocalDate()
+        return emergencies.filter { em ->
+            val range = emergencyMinuteRange(em, dayDate)
+            range != null && minute >= range.first && minute <= range.second
+        }
+    }
+
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (e.action == MotionEvent.ACTION_UP) {
             val s = minOf(width, height).toFloat()
             val dx = e.x - width / 2f
             val dy = e.y - height / 2f
             val dist = sqrt(dx * dx + dy * dy)
-            val rr = s / 2f * 0.96f
+            val rr = s / 2f * DIAL_RADIUS_RATIO
             var deg = Math.toDegrees(atan2(dx.toDouble(), -dy.toDouble())).toFloat()
             if (deg < 0f) deg += 360f
             if (mode12) {
                 // 12 часов: внешнее кольцо 12–24, внутреннее 0–12
-                if (dist >= 0.27f * rr && dist <= 0.74f * rr) {
-                    val k = (deg / 15f).toInt().coerceIn(0, 23)
-                    onSlot?.invoke(if (dist >= 0.52f * rr) 24 + k else k)
+                val outerIn = DIAL_RING_OUTER_IN * rr
+                val outerOut = DIAL_RING_OUTER_OUT * rr
+                val innerIn = DIAL_RING_INNER_IN * rr
+                val innerOut = DIAL_RING_INNER_OUT * rr
+                when {
+                    dist >= outerIn && dist <= 0.80f * rr -> {
+                        val outerEmOut = ringEmergencyOuterRadius(outerIn, outerOut)
+                        val hit = if (dist <= outerEmOut) hitEmergenciesAt(720f + deg * 2f) else emptyList()
+                        if (hit.isNotEmpty()) {
+                            onEmergency?.invoke(hit)
+                        } else {
+                            val k = (deg / 15f).toInt().coerceIn(0, 23)
+                            onSlot?.invoke(24 + k)
+                        }
+                    }
+                    dist >= innerIn && dist < outerIn -> {
+                        val innerEmOut = ringEmergencyOuterRadius(innerIn, innerOut)
+                        val hit = if (dist <= innerEmOut) hitEmergenciesAt(deg * 2f) else emptyList()
+                        if (hit.isNotEmpty()) {
+                            onEmergency?.invoke(hit)
+                        } else {
+                            val k = (deg / 15f).toInt().coerceIn(0, 23)
+                            onSlot?.invoke(k)
+                        }
+                    }
                 }
             } else if (dist <= s / 2f) {
-                onSlot?.invoke((deg / 7.5f).toInt().coerceIn(0, SLOTS - 1))
+                val hit = if (dist <= DIAL_EMERGENCY_24_RATIO * rr) hitEmergenciesAt(deg * 4f) else emptyList()
+                if (hit.isNotEmpty()) {
+                    onEmergency?.invoke(hit)
+                } else {
+                    onSlot?.invoke((deg / 7.5f).toInt().coerceIn(0, SLOTS - 1))
+                }
             }
             performClick()
         }
@@ -97,7 +134,10 @@ class MainActivity : Activity() {
             addView(profileBar)
         }
 
-        dial = DialView(this).apply { onSlot = { showSlot(it) } }
+        dial = DialView(this).apply {
+            onSlot = { showSlot(it) }
+            onEmergency = { showEmergencies(it) }
+        }
         hint = TextView(this).apply {
             textSize = 14f
             setPadding(dp(14), dp(6), dp(14), dp(8))
@@ -322,21 +362,11 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    // Показывает непрерывный отрезок планового статуса и попадающие на этот сектор аварии
+    // Показывает непрерывный отрезок планового статуса и его длительность (независимо от аварий)
     private fun showSlot(i: Int) {
-        val day = dial.day
-        val dayDate = day?.date ?: Instant.ofEpochMilli(System.currentTimeMillis()).atZone(KYIV).toLocalDate()
-        val slotStartMs = dayDate.atTime(i / 2, (i % 2) * 30).atZone(KYIV).toInstant().toEpochMilli()
-        val slotEndMs = if (i + 1 < SLOTS) {
-            dayDate.atTime((i + 1) / 2, ((i + 1) % 2) * 30).atZone(KYIV).toInstant().toEpochMilli()
-        } else {
-            dayDate.plusDays(1).atStartOfDay(KYIV).toInstant().toEpochMilli()
-        }
-        val hitEmergencies = dial.emergencies.filter { it.startMs < slotEndMs && it.finishMs > slotStartMs }
-
-        if (day == null && hitEmergencies.isEmpty()) return
+        val day = dial.day ?: return
         val p = activeProfile(this)
-        if (p.gpvId < 0 && hitEmergencies.isEmpty()) {
+        if (p.gpvId < 0) {
             AlertDialog.Builder(this)
                 .setMessage("Группа не выбрана")
                 .setPositiveButton("OK", null)
@@ -344,56 +374,73 @@ class MainActivity : Activity() {
             return
         }
 
-        val title = p.gpvName.ifEmpty { "ГПВ" }
-        val status = if (day != null && p.gpvId >= 0) day.statusAt(p.gpvId, i) else null
+        val groupTitle = p.gpvName.ifEmpty { "ГПВ" }
+        val status = day.statusAt(p.gpvId, i)
         var first = i
         var last = i
-        if (day != null && status != null) {
-            while (first > 0 && day.statusAt(p.gpvId, first - 1) == status) first--
-            while (last < SLOTS - 1 && day.statusAt(p.gpvId, last + 1) == status) last++
+        while (first > 0 && day.statusAt(p.gpvId, first - 1) == status) first--
+        while (last < SLOTS - 1 && day.statusAt(p.gpvId, last + 1) == status) last++
+
+        val shortDuration = slotDuration(first, last)
+        val dateSuffix = if (showingForecast) " · завтра (${formatShortDate(day.date)})" else ""
+        val dialogTitle = "${slotTime(first)} – ${slotTime(last + 1)} ($shortDuration)$dateSuffix"
+
+        val message = when (status) {
+            PowerStatus.POWER_ON -> "$groupTitle: свет есть ($shortDuration)"
+            PowerStatus.OUTAGE -> "$groupTitle: точно без света ($shortDuration)"
+            PowerStatus.POSSIBLE -> {
+                var fullFirst = first
+                var fullLast = last
+                while (fullFirst > 0 && day.statusAt(p.gpvId, fullFirst - 1) != PowerStatus.POWER_ON) fullFirst--
+                while (fullLast < SLOTS - 1 && day.statusAt(p.gpvId, fullLast + 1) != PowerStatus.POWER_ON) fullLast++
+                val shortLine = "$groupTitle: возможно без света ($shortDuration)"
+                if (fullFirst != first || fullLast != last) {
+                    val fullDuration = slotDuration(fullFirst, fullLast)
+                    "$shortLine\n\nВозможно отключение с ${slotTime(fullFirst)} по ${slotTime(fullLast + 1)} ($fullDuration)"
+                } else {
+                    shortLine
+                }
+            }
         }
 
-        if (hitEmergencies.isEmpty()) {
-            val text = when (status) {
-                PowerStatus.POWER_ON -> "свет есть"
-                PowerStatus.POSSIBLE -> "возможно отключение"
-                PowerStatus.OUTAGE -> "отключение"
-                null -> return
-            }
-            val dateSuffix = if (showingForecast && day != null) " · завтра (${formatShortDate(day.date)})" else ""
-            AlertDialog.Builder(this)
-                .setTitle("${slotTime(first)} – ${slotTime(last + 1)}$dateSuffix")
-                .setMessage("$title: $text")
-                .setPositiveButton("OK", null)
-                .show()
-            return
-        }
-
-        val dialogTitle = when (status) {
-            PowerStatus.OUTAGE -> "Плановое отключение и авария"
-            PowerStatus.POSSIBLE -> "Возможно отключение и авария"
-            else -> "Авария"
-        }
-        val parts = ArrayList<String>()
-        if (status != null) {
-            val planLine = when (status) {
-                PowerStatus.OUTAGE -> "Плановое отключение ($title): с ${slotTime(first)} по ${slotTime(last + 1)}"
-                PowerStatus.POSSIBLE -> "Возможно отключение ($title): с ${slotTime(first)} по ${slotTime(last + 1)}"
-                PowerStatus.POWER_ON -> "По графику ($title): свет есть с ${slotTime(first)} по ${slotTime(last + 1)}"
-            }
-            parts += planLine
-        }
-        for (em in hitEmergencies) {
-            val fromStr = formatEmergencyBound(em.startMs, dayDate)
-            val toStr = formatEmergencyBound(em.finishMs, dayDate)
-            val reasonPart = if (em.reason.isNotBlank()) "\nПричина: ${em.reason}" else ""
-            parts += "Авария: с $fromStr по $toStr$reasonPart"
-        }
         AlertDialog.Builder(this)
             .setTitle(dialogTitle)
+            .setMessage(message)
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
+    // Показывает только данные аварий, попавших под точку нажатия, с их длительностью
+    private fun showEmergencies(hitEmergencies: List<Emergency>) {
+        if (hitEmergencies.isEmpty()) return
+        val dayDate = dial.day?.date ?: Instant.ofEpochMilli(System.currentTimeMillis()).atZone(KYIV).toLocalDate()
+        val parts = hitEmergencies.map { em ->
+            val fromStr = formatEmergencyBound(em.startMs, dayDate)
+            val toStr = formatEmergencyBound(em.finishMs, dayDate)
+            val durationMin = (em.finishMs / 60_000L - em.startMs / 60_000L).coerceAtLeast(1L)
+            val durationStr = formatDuration(durationMin)
+            val reasonPart = if (em.reason.isNotBlank()) "\nПричина: ${em.reason}" else ""
+            "С $fromStr по $toStr ($durationStr)$reasonPart"
+        }
+        AlertDialog.Builder(this)
+            .setTitle(if (hitEmergencies.size > 1) "Аварии" else "Авария")
             .setMessage(parts.joinToString("\n\n"))
             .setPositiveButton("OK", null)
             .show()
+    }
+
+    private fun slotDuration(first: Int, last: Int): String =
+        formatDuration((last - first + 1) * 30L)
+
+    private fun formatDuration(totalMinutes: Long): String {
+        val mins = totalMinutes.coerceAtLeast(0L)
+        val h = mins / 60L
+        val m = mins % 60L
+        return when {
+            h > 0L && m > 0L -> "$h ч $m мин"
+            h > 0L -> "$h ч"
+            else -> "$m мин"
+        }
     }
 
     private fun slotTime(slot: Int) =
