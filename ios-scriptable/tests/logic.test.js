@@ -34,17 +34,20 @@ test('Kyiv timezone formatting and DST-safe wall clock conversion', () => {
   assert.equal(rangeS.to, Math.floor(Date.UTC(2026, 6, 15, 21, 0, 0) / 1000) - 1);
 });
 
-test('parseDays parses slots and respects OUTAGE > POSSIBLE > POWER_ON precedence', () => {
+test('parseDays parses slots and respects OUTAGE > POSSIBLE > POSSIBLE_ON > POWER_ON precedence', () => {
   const sample = JSON.stringify([
     {
       from: '2026-01-14T22:00:00Z',
       to: '2026-01-15T22:00:00Z',
       series: [
+        { outage_queue_id: 21, time_series_id: 1, type: 'POSSIBLE_OUTAGE' },
         { outage_queue_id: 21, time_series_id: 1, type: 'PROBABLY_OFF' },
         { outage_queue_id: 21, time_series_id: 1, type: 'OFF' },
         { outage_queue_id: 21, time_series_id: 2, type: 'PROBABLY_OFF' },
+        { outage_queue_id: 21, time_series_id: 2, type: 'POSSIBLE_OUTAGE' },
         { outage_queue_id: 21, time_series_id: 3, type: 'SURE_OFF' },
-        { outage_queue_id: 21, time_series_id: 4, type: 'UNKNOWN_TYPE' },
+        { outage_queue_id: 21, time_series_id: 4, type: 'POSSIBLE_OUTAGE' },
+        { outage_queue_id: 21, time_series_id: 5, type: 'UNKNOWN_TYPE' },
         { outage_queue_id: 21, time_series_id: 99, type: 'OFF' },
       ],
     },
@@ -58,7 +61,8 @@ test('parseDays parses slots and respects OUTAGE > POSSIBLE > POWER_ON precedenc
   assert.equal(logic.statusAt(day, 21, 0), PowerStatus.OUTAGE);
   assert.equal(logic.statusAt(day, 21, 1), PowerStatus.POSSIBLE);
   assert.equal(logic.statusAt(day, 21, 2), PowerStatus.OUTAGE);
-  assert.equal(logic.statusAt(day, 21, 3), PowerStatus.POWER_ON);
+  assert.equal(logic.statusAt(day, 21, 3), PowerStatus.POSSIBLE_ON);
+  assert.equal(logic.statusAt(day, 21, 4), PowerStatus.POWER_ON);
   assert.equal(logic.statusAt(day, 999, 0), PowerStatus.POWER_ON);
 });
 
@@ -170,6 +174,18 @@ test('hasScheduleChanged matches Android SoundAlert rules', () => {
   assert.equal(logic.hasScheduleChanged(base, base, prevSameDay, nowSameDay, profile), false);
   // Изменение в течение тех же суток — срабатывает!
   assert.equal(logic.hasScheduleChanged(base, modified, prevSameDay, nowSameDay, profile), true);
+  // Переход «зелёный ↔ серый» (POSSIBLE_OUTAGE) не должен вызывать сигнал
+  const withGrey = logic.parseDays([
+    {
+      from: dayStart,
+      to: dayEnd,
+      series: [
+        { outage_queue_id: 21, time_series_id: 10, type: 'OFF' },
+        { outage_queue_id: 21, time_series_id: 15, type: 'POSSIBLE_OUTAGE' },
+      ],
+    },
+  ]);
+  assert.equal(logic.hasScheduleChanged(base, withGrey, prevSameDay, nowSameDay, profile), false);
   // Адрес не выбран — не срабатывает
   assert.equal(
     logic.hasScheduleChanged(base, modified, prevSameDay, nowSameDay, { gpvId: -1, gavId: -1 }),
@@ -186,11 +202,12 @@ test('slotSegment and daySegments compute continuous intervals covering all 48 s
         { outage_queue_id: 21, time_series_id: 1, type: 'OFF' },
         { outage_queue_id: 21, time_series_id: 2, type: 'OFF' },
         { outage_queue_id: 21, time_series_id: 3, type: 'PROBABLY_OFF' },
+        { outage_queue_id: 21, time_series_id: 4, type: 'POSSIBLE_OUTAGE' },
       ],
     },
   ]);
   const segs = logic.daySegments(days[0], 21);
-  assert.equal(segs.length, 3);
+  assert.equal(segs.length, 4);
   assert.equal(segs[0].startText, '00:00');
   assert.equal(segs[0].endText, '01:00');
   assert.equal(segs[0].status, PowerStatus.OUTAGE);
@@ -198,9 +215,12 @@ test('slotSegment and daySegments compute continuous intervals covering all 48 s
   assert.equal(segs[1].endText, '01:30');
   assert.equal(segs[1].status, PowerStatus.POSSIBLE);
   assert.equal(segs[2].startText, '01:30');
-  assert.equal(segs[2].endText, '24:00');
-  assert.equal(segs[2].status, PowerStatus.POWER_ON);
-  assert.equal(segs[2].last, SLOTS - 1);
+  assert.equal(segs[2].endText, '02:00');
+  assert.equal(segs[2].status, PowerStatus.POSSIBLE_ON);
+  assert.equal(segs[3].startText, '02:00');
+  assert.equal(segs[3].endText, '24:00');
+  assert.equal(segs[3].status, PowerStatus.POWER_ON);
+  assert.equal(segs[3].last, SLOTS - 1);
 });
 
 test('resolveProfile matches widgetParameter by id, exact name, or prefix', () => {

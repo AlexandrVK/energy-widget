@@ -16,10 +16,10 @@ private const val KEY_SOUND_ENABLED = "sound_enabled"
 private const val KEY_SOUND_URI = "sound_uri"
 const val KEY_LAST_FORECAST_DATE = "last_forecast_notified_date"
 private const val MAX_SOUND_DURATION_MS = 10_000L
-private const val REPEAT_POLL_MS = 200L
-private const val MIN_REPEAT_STEP_MS = 400L
-private const val MAX_REPEAT_SINGLE_MS = 3_500L
-private const val REPEAT_GAP_MS = 500L
+private const val REPEAT_POLL_MS = 50L
+private const val MIN_REPEAT_STEP_MS = 200L
+private const val MAX_REPEAT_SINGLE_MS = 550L
+private const val REPEAT_GAP_MS = 60L
 
 enum class ScheduleAlertKind { NONE, CHANGED, FORECAST_APPEARED }
 
@@ -73,9 +73,15 @@ fun soundTitle(ctx: Context, uriStr: String): String {
     }
 }
 
+// Серая зона считается подвидом зелёной, поэтому переход «зелёный ↔ серый» не вызывает звук
+private fun alertStatus(status: PowerStatus): PowerStatus =
+    if (status == PowerStatus.POSSIBLE_ON) PowerStatus.POWER_ON else status
+
 private fun dayDiffersForQueues(oldDay: Day, newDay: Day, queues: List<Int>): Boolean =
     queues.any { q ->
-        (0 until SLOTS).any { slot -> oldDay.statusAt(q, slot) != newDay.statusAt(q, slot) }
+        (0 until SLOTS).any { slot ->
+            alertStatus(oldDay.statusAt(q, slot)) != alertStatus(newDay.statusAt(q, slot))
+        }
     }
 
 // Определяет, какой звуковой сигнал нужен после обновления расписания:

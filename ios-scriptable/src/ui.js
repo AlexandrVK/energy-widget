@@ -673,7 +673,9 @@ async function runApp(state, initialProfileId) {
           ? '🔴'
           : seg.status === PowerStatus.POSSIBLE
             ? '🟡'
-            : '🟢';
+            : seg.status === PowerStatus.POSSIBLE_ON
+              ? '⚪'
+              : '🟢';
       stTitle = `${dot} Сейчас: ${statusTitleRu(seg.status)} (${seg.startText} – ${seg.endText})`;
     } else if (profile.gpvId < 0) {
       stTitle = 'Выберите адрес в настройках';

@@ -413,12 +413,7 @@ fun renderWidget(ctx: Context, mgr: AppWidgetManager, id: Int) {
 
     val views = RemoteViews(ctx.packageName, R.layout.widget_energy)
     views.setImageViewBitmap(R.id.dial, bmp)
-    val baseUpdated = updatedText(ctx)
-    val shownUpdated = if (refreshing) {
-        if (baseUpdated == "--:--") "…" else "$baseUpdated…"
-    } else {
-        baseUpdated
-    }
+    val shownUpdated = if (refreshing) "Обновляю" else updatedText(ctx)
     views.setTextViewText(R.id.updated, shownUpdated)
     views.setInt(
         R.id.refresh_box,
@@ -433,7 +428,7 @@ fun renderWidget(ctx: Context, mgr: AppWidgetManager, id: Int) {
     views.setInt(
         R.id.forecast,
         "setBackgroundResource",
-        if (showingForecast) R.drawable.bg_forecast_btn_active else R.drawable.bg_forecast_btn
+        if (showingForecast) R.drawable.bg_refresh_pressed else android.R.color.transparent
     )
     views.setOnClickPendingIntent(R.id.dial, pendingActivity(ctx, MainActivity::class.java, 10))
     views.setOnClickPendingIntent(R.id.refresh_box, pendingRefresh(ctx))

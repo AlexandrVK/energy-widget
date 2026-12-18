@@ -59,6 +59,7 @@ function buildInteractiveDialHtml(state, profile, days, nowMs) {
       : null,
     info,
     colors: COLORS,
+    status: PowerStatus,
   };
 
   const segmentsHtml =
@@ -70,7 +71,9 @@ function buildInteractiveDialHtml(state, profile, days, nowMs) {
                 ? COLORS.OUTAGE
                 : seg.status === PowerStatus.POSSIBLE
                   ? COLORS.POSSIBLE
-                  : COLORS.POWER_ON;
+                  : seg.status === PowerStatus.POSSIBLE_ON
+                    ? COLORS.POSSIBLE_ON
+                    : COLORS.POWER_ON;
             return `<div class="seg-row" data-slot="${seg.first}">
               <span class="dot" style="background:${dotColor}"></span>
               <span class="seg-time">${escapeHtml(seg.startText)} – ${escapeHtml(seg.endText)}</span>
@@ -152,16 +155,27 @@ const ctx = canvas.getContext('2d');
 let activeRange = null;
 
 function colorOf(st) {
-  if (st === 2) return D.colors.OUTAGE;
-  if (st === 1) return D.colors.POSSIBLE;
-  if (st === 0) return D.colors.POWER_ON;
+  if (st === D.status.OUTAGE) return D.colors.OUTAGE;
+  if (st === D.status.POSSIBLE) return D.colors.POSSIBLE;
+  if (st === D.status.POSSIBLE_ON) return D.colors.POSSIBLE_ON;
+  if (st === D.status.POWER_ON) return D.colors.POWER_ON;
   return D.dark ? D.colors.UNKNOWN_DARK : D.colors.UNKNOWN_LIGHT;
 }
 
 function statusRu(st) {
-  if (st === 2) return 'отключение';
-  if (st === 1) return 'возможно отключение';
+  if (st === D.status.OUTAGE) return 'точно без света';
+  if (st === D.status.POSSIBLE) return 'возможно без света';
+  if (st === D.status.POSSIBLE_ON) return 'возможно со светом';
   return 'свет есть';
+}
+
+function formatDurationRu(slotsCount) {
+  const mins = Math.max(0, slotsCount * 30);
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (h > 0 && m > 0) return h + ' ч ' + m + ' мин';
+  if (h > 0) return h + ' ч';
+  return m + ' мин';
 }
 
 function slotTime(s) {
@@ -419,9 +433,25 @@ function selectSlot(slot) {
   while (first > 0 && D.slots[first - 1] === st) first--;
   while (last < 47 && D.slots[last + 1] === st) last++;
   activeRange = { first, last };
+  const shortDur = formatDurationRu(last - first + 1);
+  let sub = D.gpvName + ': ' + statusRu(st) + ' (' + shortDur + ')';
+  if (st === D.status.POSSIBLE || st === D.status.POSSIBLE_ON) {
+    const sameSide = (v) =>
+      st === D.status.POSSIBLE
+        ? (v === D.status.POSSIBLE || v === D.status.OUTAGE)
+        : (v === D.status.POWER_ON || v === D.status.POSSIBLE_ON);
+    let fullFirst = first, fullLast = last;
+    while (fullFirst > 0 && sameSide(D.slots[fullFirst - 1])) fullFirst--;
+    while (fullLast < 47 && sameSide(D.slots[fullLast + 1])) fullLast++;
+    if (fullFirst !== first || fullLast !== last) {
+      const fullDur = formatDurationRu(fullLast - fullFirst + 1);
+      const label = st === D.status.POSSIBLE ? 'Возможно отключение' : 'Свет возможно есть';
+      sub += ' · ' + label + ' с ' + slotTime(fullFirst) + ' по ' + slotTime(fullLast + 1) + ' (' + fullDur + ')';
+    }
+  }
   document.getElementById('selDot').style.background = colorOf(st);
-  document.getElementById('selTitle').textContent = slotTime(first) + ' – ' + slotTime(last + 1);
-  document.getElementById('selSub').textContent = D.gpvName + ': ' + statusRu(st);
+  document.getElementById('selTitle').textContent = slotTime(first) + ' – ' + slotTime(last + 1) + ' (' + shortDur + ')';
+  document.getElementById('selSub').textContent = sub;
   render();
 }
 

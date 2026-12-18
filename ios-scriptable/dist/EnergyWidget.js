@@ -3,7 +3,7 @@
 // icon-color: deep-green; icon-glyph: bolt;
 
 // Энергия — виджет графика отключений для Николаева (iOS / Scriptable)
-// Версия 1.0.0 (сборка 2)
+// Версия 1.1.0 (сборка 3)
 // Собрано автоматически из ios-scriptable/src/. Не редактируйте вручную, если используете сборку.
 
 (function () {
@@ -13,8 +13,8 @@
   './constants': function(require, module, exports) {
 'use strict';
 
-const SCRIPT_VERSION = '1.0.0';
-const SCRIPT_BUILD = 2;
+const SCRIPT_VERSION = '1.1.0';
+const SCRIPT_BUILD = 3;
 
 const SLOTS = 48; // получасы в сутках
 const TYPE_GPV = 3; // справочник ГПВ
@@ -33,8 +33,9 @@ const EMERGENCY_UA =
 
 const PowerStatus = {
   POWER_ON: 0,
-  POSSIBLE: 1,
-  OUTAGE: 2,
+  POSSIBLE_ON: 1,
+  POSSIBLE: 2,
+  OUTAGE: 3,
 };
 
 const ThemeMode = {
@@ -66,6 +67,7 @@ const SOUND_OPTIONS = [
 
 const COLORS = {
   POWER_ON: '#2E7D32',
+  POSSIBLE_ON: '#9E9E9E',
   POSSIBLE: '#F9A825',
   OUTAGE: '#C62828',
   UNKNOWN_LIGHT: '#9E9E9E',
@@ -240,6 +242,19 @@ function slotTime(slot) {
   return `${pad2(h)}:${pad2(m)}`;
 }
 
+function isLightSide(status) {
+  return status === PowerStatus.POWER_ON || status === PowerStatus.POSSIBLE_ON;
+}
+
+function isOutageSide(status) {
+  return status === PowerStatus.POSSIBLE || status === PowerStatus.OUTAGE;
+}
+
+// Серая зона считается подвидом зелёной, поэтому «зелёный ↔ серый» не вызывает уведомление
+function alertStatus(status) {
+  return status === PowerStatus.POSSIBLE_ON ? PowerStatus.POWER_ON : status;
+}
+
 // Разбор ответа /api/v2/schedule/active
 function parseDays(jsonOrArr) {
   const days = typeof jsonOrArr === 'string' ? JSON.parse(jsonOrArr) : jsonOrArr;
@@ -253,6 +268,8 @@ function parseDays(jsonOrArr) {
         st = PowerStatus.OUTAGE;
       } else if (s.type === 'PROBABLY_OFF') {
         st = PowerStatus.POSSIBLE;
+      } else if (s.type === 'POSSIBLE_OUTAGE') {
+        st = PowerStatus.POSSIBLE_ON;
       } else {
         continue;
       }
@@ -479,7 +496,7 @@ function hasScheduleChanged(oldDays, newDays, prevFetchedAtMs, nowMs, profile) {
 
   for (const q of queues) {
     for (let slot = 0; slot < SLOTS; slot++) {
-      if (statusAt(oldToday, q, slot) !== statusAt(newToday, q, slot)) {
+      if (alertStatus(statusAt(oldToday, q, slot)) !== alertStatus(statusAt(newToday, q, slot))) {
         return true;
       }
     }
@@ -488,14 +505,16 @@ function hasScheduleChanged(oldDays, newDays, prevFetchedAtMs, nowMs, profile) {
 }
 
 function statusNameRu(status) {
-  if (status === PowerStatus.OUTAGE) return 'отключение';
-  if (status === PowerStatus.POSSIBLE) return 'возможно отключение';
+  if (status === PowerStatus.OUTAGE) return 'точно без света';
+  if (status === PowerStatus.POSSIBLE) return 'возможно без света';
+  if (status === PowerStatus.POSSIBLE_ON) return 'возможно со светом';
   return 'свет есть';
 }
 
 function statusTitleRu(status) {
   if (status === PowerStatus.OUTAGE) return 'Отключение';
   if (status === PowerStatus.POSSIBLE) return 'Возможно отключение';
+  if (status === PowerStatus.POSSIBLE_ON) return 'Возможно со светом';
   return 'Свет есть';
 }
 
@@ -566,6 +585,9 @@ module.exports = {
   kyivRangeSeconds,
   slotAt,
   slotTime,
+  isLightSide,
+  isOutageSide,
+  alertStatus,
   parseDays,
   statusAt,
   currentDay,
@@ -1129,6 +1151,7 @@ const { kyivParts, kyivTime, statusAt } = require('./logic');
 function colorOf(status) {
   if (status === PowerStatus.OUTAGE) return COLORS.OUTAGE;
   if (status === PowerStatus.POSSIBLE) return COLORS.POSSIBLE;
+  if (status === PowerStatus.POSSIBLE_ON) return COLORS.POSSIBLE_ON;
   return COLORS.POWER_ON;
 }
 
@@ -1575,6 +1598,7 @@ const { COLORS, PowerStatus } = require('./constants');
 const {
   currentDay,
   slotAt,
+  isOutageSide,
   slotSegment,
   daySegments,
   badgesFor,
@@ -1628,7 +1652,9 @@ function buildAccessoryInline(profile, day, nowMs, emergency) {
         ? '🔴'
         : seg.status === PowerStatus.POSSIBLE
           ? '🟡'
-          : '🟢';
+          : seg.status === PowerStatus.POSSIBLE_ON
+            ? '⚪'
+            : '🟢';
     text = `${icon} ${statusTitleRu(seg.status)} до ${seg.endText}`;
   }
   w.addText(text);
@@ -1654,7 +1680,9 @@ function buildAccessoryCircular(profile, day, nowMs, emergency) {
         ? 'НЕТ'
         : seg.status === PowerStatus.POSSIBLE
           ? 'ВОЗМ'
-          : 'СВЕТ';
+          : seg.status === PowerStatus.POSSIBLE_ON
+            ? 'СВЕТ?'
+            : 'СВЕТ';
     sub = seg.endText;
   }
 
@@ -1853,9 +1881,9 @@ function buildWidget(state, profile, days, nowMs, opts) {
         bEl.lineLimit = 1;
       }
 
-      // Ближайшие отключения сегодня после текущего слота
+      // Ближайшие отключения сегодня после текущего слота (серая зона считается подвидом зелёной)
       const upcoming = daySegments(day, profile.gpvId).filter(
-        (s) => s.first > seg.last && s.status !== PowerStatus.POWER_ON
+        (s) => s.first > seg.last && isOutageSide(s.status)
       );
       right.addSpacer(4);
       if (upcoming.length > 0) {
@@ -2001,6 +2029,7 @@ function buildInteractiveDialHtml(state, profile, days, nowMs) {
       : null,
     info,
     colors: COLORS,
+    status: PowerStatus,
   };
 
   const segmentsHtml =
@@ -2012,7 +2041,9 @@ function buildInteractiveDialHtml(state, profile, days, nowMs) {
                 ? COLORS.OUTAGE
                 : seg.status === PowerStatus.POSSIBLE
                   ? COLORS.POSSIBLE
-                  : COLORS.POWER_ON;
+                  : seg.status === PowerStatus.POSSIBLE_ON
+                    ? COLORS.POSSIBLE_ON
+                    : COLORS.POWER_ON;
             return `<div class="seg-row" data-slot="${seg.first}">
               <span class="dot" style="background:${dotColor}"></span>
               <span class="seg-time">${escapeHtml(seg.startText)} – ${escapeHtml(seg.endText)}</span>
@@ -2094,16 +2125,27 @@ const ctx = canvas.getContext('2d');
 let activeRange = null;
 
 function colorOf(st) {
-  if (st === 2) return D.colors.OUTAGE;
-  if (st === 1) return D.colors.POSSIBLE;
-  if (st === 0) return D.colors.POWER_ON;
+  if (st === D.status.OUTAGE) return D.colors.OUTAGE;
+  if (st === D.status.POSSIBLE) return D.colors.POSSIBLE;
+  if (st === D.status.POSSIBLE_ON) return D.colors.POSSIBLE_ON;
+  if (st === D.status.POWER_ON) return D.colors.POWER_ON;
   return D.dark ? D.colors.UNKNOWN_DARK : D.colors.UNKNOWN_LIGHT;
 }
 
 function statusRu(st) {
-  if (st === 2) return 'отключение';
-  if (st === 1) return 'возможно отключение';
+  if (st === D.status.OUTAGE) return 'точно без света';
+  if (st === D.status.POSSIBLE) return 'возможно без света';
+  if (st === D.status.POSSIBLE_ON) return 'возможно со светом';
   return 'свет есть';
+}
+
+function formatDurationRu(slotsCount) {
+  const mins = Math.max(0, slotsCount * 30);
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (h > 0 && m > 0) return h + ' ч ' + m + ' мин';
+  if (h > 0) return h + ' ч';
+  return m + ' мин';
 }
 
 function slotTime(s) {
@@ -2361,9 +2403,25 @@ function selectSlot(slot) {
   while (first > 0 && D.slots[first - 1] === st) first--;
   while (last < 47 && D.slots[last + 1] === st) last++;
   activeRange = { first, last };
+  const shortDur = formatDurationRu(last - first + 1);
+  let sub = D.gpvName + ': ' + statusRu(st) + ' (' + shortDur + ')';
+  if (st === D.status.POSSIBLE || st === D.status.POSSIBLE_ON) {
+    const sameSide = (v) =>
+      st === D.status.POSSIBLE
+        ? (v === D.status.POSSIBLE || v === D.status.OUTAGE)
+        : (v === D.status.POWER_ON || v === D.status.POSSIBLE_ON);
+    let fullFirst = first, fullLast = last;
+    while (fullFirst > 0 && sameSide(D.slots[fullFirst - 1])) fullFirst--;
+    while (fullLast < 47 && sameSide(D.slots[fullLast + 1])) fullLast++;
+    if (fullFirst !== first || fullLast !== last) {
+      const fullDur = formatDurationRu(fullLast - fullFirst + 1);
+      const label = st === D.status.POSSIBLE ? 'Возможно отключение' : 'Свет возможно есть';
+      sub += ' · ' + label + ' с ' + slotTime(fullFirst) + ' по ' + slotTime(fullLast + 1) + ' (' + fullDur + ')';
+    }
+  }
   document.getElementById('selDot').style.background = colorOf(st);
-  document.getElementById('selTitle').textContent = slotTime(first) + ' – ' + slotTime(last + 1);
-  document.getElementById('selSub').textContent = D.gpvName + ': ' + statusRu(st);
+  document.getElementById('selTitle').textContent = slotTime(first) + ' – ' + slotTime(last + 1) + ' (' + shortDur + ')';
+  document.getElementById('selSub').textContent = sub;
   render();
 }
 
@@ -3087,7 +3145,9 @@ async function runApp(state, initialProfileId) {
           ? '🔴'
           : seg.status === PowerStatus.POSSIBLE
             ? '🟡'
-            : '🟢';
+            : seg.status === PowerStatus.POSSIBLE_ON
+              ? '⚪'
+              : '🟢';
       stTitle = `${dot} Сейчас: ${statusTitleRu(seg.status)} (${seg.startText} – ${seg.endText})`;
     } else if (profile.gpvId < 0) {
       stTitle = 'Выберите адрес в настройках';

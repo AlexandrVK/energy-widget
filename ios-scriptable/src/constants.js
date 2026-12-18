@@ -1,7 +1,7 @@
 'use strict';
 
-const SCRIPT_VERSION = '1.0.0';
-const SCRIPT_BUILD = 2;
+const SCRIPT_VERSION = '1.1.0';
+const SCRIPT_BUILD = 3;
 
 const SLOTS = 48; // получасы в сутках
 const TYPE_GPV = 3; // справочник ГПВ
@@ -20,8 +20,9 @@ const EMERGENCY_UA =
 
 const PowerStatus = {
   POWER_ON: 0,
-  POSSIBLE: 1,
-  OUTAGE: 2,
+  POSSIBLE_ON: 1,
+  POSSIBLE: 2,
+  OUTAGE: 3,
 };
 
 const ThemeMode = {
@@ -53,6 +54,7 @@ const SOUND_OPTIONS = [
 
 const COLORS = {
   POWER_ON: '#2E7D32',
+  POSSIBLE_ON: '#9E9E9E',
   POSSIBLE: '#F9A825',
   OUTAGE: '#C62828',
   UNKNOWN_LIGHT: '#9E9E9E',

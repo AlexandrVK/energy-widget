@@ -32,7 +32,15 @@ private var lastScheduleSuccessSeq = 0L
 @Volatile private var lastRefreshStartedMs = 0L
 private val inFlightRefreshes = AtomicInteger(0)
 
-enum class PowerStatus { POWER_ON, POSSIBLE, OUTAGE }
+enum class PowerStatus {
+    POWER_ON,
+    POSSIBLE_ON,
+    POSSIBLE,
+    OUTAGE;
+
+    fun isLightSide(): Boolean = this == POWER_ON || this == POSSIBLE_ON
+    fun isOutageSide(): Boolean = this == POSSIBLE || this == OUTAGE
+}
 
 class Day(
     val date: LocalDate,
@@ -83,6 +91,7 @@ fun parseDays(json: String): List<Day> {
             val st = when (s.getString("type")) {
                 "OFF", "SURE_OFF" -> PowerStatus.OUTAGE
                 "PROBABLY_OFF" -> PowerStatus.POSSIBLE
+                "POSSIBLE_OUTAGE" -> PowerStatus.POSSIBLE_ON
                 else -> continue
             }
             val slot = s.getInt("time_series_id") - 1

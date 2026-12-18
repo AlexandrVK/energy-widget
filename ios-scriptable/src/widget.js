@@ -4,6 +4,7 @@ const { COLORS, PowerStatus } = require('./constants');
 const {
   currentDay,
   slotAt,
+  isOutageSide,
   slotSegment,
   daySegments,
   badgesFor,
@@ -57,7 +58,9 @@ function buildAccessoryInline(profile, day, nowMs, emergency) {
         ? '🔴'
         : seg.status === PowerStatus.POSSIBLE
           ? '🟡'
-          : '🟢';
+          : seg.status === PowerStatus.POSSIBLE_ON
+            ? '⚪'
+            : '🟢';
     text = `${icon} ${statusTitleRu(seg.status)} до ${seg.endText}`;
   }
   w.addText(text);
@@ -83,7 +86,9 @@ function buildAccessoryCircular(profile, day, nowMs, emergency) {
         ? 'НЕТ'
         : seg.status === PowerStatus.POSSIBLE
           ? 'ВОЗМ'
-          : 'СВЕТ';
+          : seg.status === PowerStatus.POSSIBLE_ON
+            ? 'СВЕТ?'
+            : 'СВЕТ';
     sub = seg.endText;
   }
 
@@ -282,9 +287,9 @@ function buildWidget(state, profile, days, nowMs, opts) {
         bEl.lineLimit = 1;
       }
 
-      // Ближайшие отключения сегодня после текущего слота
+      // Ближайшие отключения сегодня после текущего слота (серая зона считается подвидом зелёной)
       const upcoming = daySegments(day, profile.gpvId).filter(
-        (s) => s.first > seg.last && s.status !== PowerStatus.POWER_ON
+        (s) => s.first > seg.last && isOutageSide(s.status)
       );
       right.addSpacer(4);
       if (upcoming.length > 0) {

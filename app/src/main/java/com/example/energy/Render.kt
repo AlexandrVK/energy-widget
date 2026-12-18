@@ -26,6 +26,7 @@ internal fun ringEmergencyOuterRadius(rIn: Float, rOut: Float): Float =
 
 private fun colorOf(s: PowerStatus): Int = when (s) {
     PowerStatus.POWER_ON -> 0xFF2E7D32.toInt()
+    PowerStatus.POSSIBLE_ON -> 0xFF9E9E9E.toInt()
     PowerStatus.POSSIBLE -> 0xFFF9A825.toInt()
     PowerStatus.OUTAGE -> 0xFFC62828.toInt()
 }

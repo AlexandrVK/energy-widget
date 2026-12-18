@@ -6,6 +6,7 @@ const { kyivParts, kyivTime, statusAt } = require('./logic');
 function colorOf(status) {
   if (status === PowerStatus.OUTAGE) return COLORS.OUTAGE;
   if (status === PowerStatus.POSSIBLE) return COLORS.POSSIBLE;
+  if (status === PowerStatus.POSSIBLE_ON) return COLORS.POSSIBLE_ON;
   return COLORS.POWER_ON;
 }
 

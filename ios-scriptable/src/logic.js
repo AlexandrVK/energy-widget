@@ -123,6 +123,19 @@ function slotTime(slot) {
   return `${pad2(h)}:${pad2(m)}`;
 }
 
+function isLightSide(status) {
+  return status === PowerStatus.POWER_ON || status === PowerStatus.POSSIBLE_ON;
+}
+
+function isOutageSide(status) {
+  return status === PowerStatus.POSSIBLE || status === PowerStatus.OUTAGE;
+}
+
+// Серая зона считается подвидом зелёной, поэтому «зелёный ↔ серый» не вызывает уведомление
+function alertStatus(status) {
+  return status === PowerStatus.POSSIBLE_ON ? PowerStatus.POWER_ON : status;
+}
+
 // Разбор ответа /api/v2/schedule/active
 function parseDays(jsonOrArr) {
   const days = typeof jsonOrArr === 'string' ? JSON.parse(jsonOrArr) : jsonOrArr;
@@ -136,6 +149,8 @@ function parseDays(jsonOrArr) {
         st = PowerStatus.OUTAGE;
       } else if (s.type === 'PROBABLY_OFF') {
         st = PowerStatus.POSSIBLE;
+      } else if (s.type === 'POSSIBLE_OUTAGE') {
+        st = PowerStatus.POSSIBLE_ON;
       } else {
         continue;
       }
@@ -362,7 +377,7 @@ function hasScheduleChanged(oldDays, newDays, prevFetchedAtMs, nowMs, profile) {
 
   for (const q of queues) {
     for (let slot = 0; slot < SLOTS; slot++) {
-      if (statusAt(oldToday, q, slot) !== statusAt(newToday, q, slot)) {
+      if (alertStatus(statusAt(oldToday, q, slot)) !== alertStatus(statusAt(newToday, q, slot))) {
         return true;
       }
     }
@@ -371,14 +386,16 @@ function hasScheduleChanged(oldDays, newDays, prevFetchedAtMs, nowMs, profile) {
 }
 
 function statusNameRu(status) {
-  if (status === PowerStatus.OUTAGE) return 'отключение';
-  if (status === PowerStatus.POSSIBLE) return 'возможно отключение';
+  if (status === PowerStatus.OUTAGE) return 'точно без света';
+  if (status === PowerStatus.POSSIBLE) return 'возможно без света';
+  if (status === PowerStatus.POSSIBLE_ON) return 'возможно со светом';
   return 'свет есть';
 }
 
 function statusTitleRu(status) {
   if (status === PowerStatus.OUTAGE) return 'Отключение';
   if (status === PowerStatus.POSSIBLE) return 'Возможно отключение';
+  if (status === PowerStatus.POSSIBLE_ON) return 'Возможно со светом';
   return 'Свет есть';
 }
 
@@ -449,6 +466,9 @@ module.exports = {
   kyivRangeSeconds,
   slotAt,
   slotTime,
+  isLightSide,
+  isOutageSide,
+  alertStatus,
   parseDays,
   statusAt,
   currentDay,
