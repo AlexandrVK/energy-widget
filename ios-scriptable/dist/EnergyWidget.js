@@ -3,7 +3,7 @@
 // icon-color: deep-green; icon-glyph: bolt;
 
 // Энергия — виджет графика отключений для Николаева (iOS / Scriptable)
-// Версия 1.1.0 (сборка 3)
+// Версия 1.1.1 (сборка 4)
 // Собрано автоматически из ios-scriptable/src/. Не редактируйте вручную, если используете сборку.
 
 (function () {
@@ -13,8 +13,8 @@
   './constants': function(require, module, exports) {
 'use strict';
 
-const SCRIPT_VERSION = '1.1.0';
-const SCRIPT_BUILD = 3;
+const SCRIPT_VERSION = '1.1.1';
+const SCRIPT_BUILD = 4;
 
 const SLOTS = 48; // получасы в сутках
 const TYPE_GPV = 3; // справочник ГПВ
@@ -2405,7 +2405,7 @@ function selectSlot(slot) {
   activeRange = { first, last };
   const shortDur = formatDurationRu(last - first + 1);
   let sub = D.gpvName + ': ' + statusRu(st) + ' (' + shortDur + ')';
-  if (st === D.status.POSSIBLE || st === D.status.POSSIBLE_ON) {
+  if (st === D.status.POSSIBLE || st === D.status.POSSIBLE_ON || st === D.status.POWER_ON) {
     const sameSide = (v) =>
       st === D.status.POSSIBLE
         ? (v === D.status.POSSIBLE || v === D.status.OUTAGE)

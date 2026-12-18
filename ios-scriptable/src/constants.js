@@ -1,7 +1,7 @@
 'use strict';
 
-const SCRIPT_VERSION = '1.1.0';
-const SCRIPT_BUILD = 3;
+const SCRIPT_VERSION = '1.1.1';
+const SCRIPT_BUILD = 4;
 
 const SLOTS = 48; // получасы в сутках
 const TYPE_GPV = 3; // справочник ГПВ

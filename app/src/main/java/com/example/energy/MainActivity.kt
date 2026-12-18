@@ -386,14 +386,16 @@ class MainActivity : Activity() {
         val dialogTitle = "${slotTime(first)} – ${slotTime(last + 1)} ($shortDuration)$dateSuffix"
 
         val message = when (status) {
-            PowerStatus.POWER_ON -> "$groupTitle: свет есть ($shortDuration)"
-            PowerStatus.OUTAGE -> "$groupTitle: точно без света ($shortDuration)"
-            PowerStatus.POSSIBLE_ON -> {
+            PowerStatus.POWER_ON, PowerStatus.POSSIBLE_ON -> {
                 var fullFirst = first
                 var fullLast = last
                 while (fullFirst > 0 && day.statusAt(p.gpvId, fullFirst - 1).isLightSide()) fullFirst--
                 while (fullLast < SLOTS - 1 && day.statusAt(p.gpvId, fullLast + 1).isLightSide()) fullLast++
-                val shortLine = "$groupTitle: возможно со светом ($shortDuration)"
+                val shortLine = if (status == PowerStatus.POWER_ON) {
+                    "$groupTitle: свет есть ($shortDuration)"
+                } else {
+                    "$groupTitle: возможно со светом ($shortDuration)"
+                }
                 if (fullFirst != first || fullLast != last) {
                     val fullDuration = slotDuration(fullFirst, fullLast)
                     "$shortLine\n\nСвет возможно есть с ${slotTime(fullFirst)} по ${slotTime(fullLast + 1)} ($fullDuration)"
@@ -401,6 +403,7 @@ class MainActivity : Activity() {
                     shortLine
                 }
             }
+            PowerStatus.OUTAGE -> "$groupTitle: точно без света ($shortDuration)"
             PowerStatus.POSSIBLE -> {
                 var fullFirst = first
                 var fullLast = last

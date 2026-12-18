@@ -435,7 +435,7 @@ function selectSlot(slot) {
   activeRange = { first, last };
   const shortDur = formatDurationRu(last - first + 1);
   let sub = D.gpvName + ': ' + statusRu(st) + ' (' + shortDur + ')';
-  if (st === D.status.POSSIBLE || st === D.status.POSSIBLE_ON) {
+  if (st === D.status.POSSIBLE || st === D.status.POSSIBLE_ON || st === D.status.POWER_ON) {
     const sameSide = (v) =>
       st === D.status.POSSIBLE
         ? (v === D.status.POSSIBLE || v === D.status.OUTAGE)
