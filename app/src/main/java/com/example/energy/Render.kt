@@ -24,11 +24,12 @@ internal const val DIAL_RING_EMERGENCY_INSET = 0.22f
 internal fun ringEmergencyOuterRadius(rIn: Float, rOut: Float): Float =
     rOut - (rOut - rIn) * DIAL_RING_EMERGENCY_INSET
 
-private fun colorOf(s: PowerStatus): Int = when (s) {
+internal fun colorOf(s: PowerStatus): Int = when (s) {
     PowerStatus.POWER_ON -> 0xFF2E7D32.toInt()
     PowerStatus.POSSIBLE_ON -> 0xFF9E9E9E.toInt()
     PowerStatus.POSSIBLE -> 0xFFF9A825.toInt()
-    PowerStatus.OUTAGE -> 0xFFC62828.toInt()
+    PowerStatus.OUTAGE -> 0xFFD85A78.toInt()
+    PowerStatus.EXTRA_OUTAGE -> 0xFFD50000.toInt()
 }
 
 private fun statusColor(day: Day?, gpvId: Int, slot: Int, dark: Boolean): Int =
@@ -45,7 +46,8 @@ fun drawDial(
     c: Canvas, size: Float, day: Day?, gpvId: Int, nowMs: Long,
     badges: List<String>, warning: String? = null, emergencies: List<Emergency> = emptyList(),
     info: List<String> = emptyList(), mode12: Boolean = false, dark: Boolean = false,
-    showHand: Boolean = true, banner: String? = null, bannerColor: Int = 0xFF1565C0.toInt()
+    showHand: Boolean = true, banner: String? = null, bannerColor: Int = 0xFF1565C0.toInt(),
+    baselineDay: Day? = null
 ) {
     val cx = size / 2f
     val cy = size / 2f
@@ -57,9 +59,12 @@ fun drawDial(
     c.drawCircle(cx, cy, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = dialBg })
 
     if (mode12) {
-        drawRings12(c, cx, cy, r, day, gpvId, emRanges, dark)
+        drawRings12(c, cx, cy, r, day, baselineDay, gpvId, emRanges, dark)
     } else {
         drawPie24(c, cx, cy, r, day, gpvId, dark)
+        if (baselineDay != null && day != null && gpvId >= 0) {
+            drawChangedRim24(c, cx, cy, r, day, baselineDay, gpvId, dialBg)
+        }
         if (emRanges.isNotEmpty()) {
             drawEmergencies24(c, cx, cy, r, emRanges)
         }
@@ -159,6 +164,43 @@ private fun drawPie24(c: Canvas, cx: Float, cy: Float, r: Float, day: Day?, gpvI
     }
 }
 
+// Тонкая линия по внутреннему краю внешнего радиуса секторов для изменившихся слотов (след алого/розового/жёлтого)
+private fun drawChangedRim24(
+    c: Canvas, cx: Float, cy: Float, r: Float, day: Day, baselineDay: Day, gpvId: Int, dialBg: Int
+) {
+    val rPie = r * DIAL_PIE_24_RATIO
+    val lineW = (r * 0.032f).coerceAtLeast(2.5f)
+    val sepW = (r * 0.006f).coerceAtLeast(1f)
+    val rLine = rPie - lineW / 2f
+    val rSep = rPie - lineW - sepW / 2f
+    val lineBox = RectF(cx - rLine, cy - rLine, cx + rLine, cy + rLine)
+    val sepBox = RectF(cx - rSep, cy - rSep, cx + rSep, cy + rSep)
+    val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = lineW
+        strokeCap = Paint.Cap.BUTT
+    }
+    val sepPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = sepW
+        strokeCap = Paint.Cap.BUTT
+        color = dialBg
+    }
+    for (i in 0 until SLOTS) {
+        val oldSt = baselineDay.statusAt(gpvId, i)
+        val curSt = day.statusAt(gpvId, i)
+        if (!oldSt.isOutageSide() || oldSt == curSt) continue
+        val nextSame = i + 1 < SLOTS &&
+            baselineDay.statusAt(gpvId, i + 1) == oldSt &&
+            day.statusAt(gpvId, i + 1) != oldSt
+        val start = -90f + i * 7.5f
+        val sweep = if (nextSame) 7.7f else 7.5f
+        c.drawArc(sepBox, start, sweep, false, sepPaint)
+        linePaint.color = colorOf(oldSt)
+        c.drawArc(lineBox, start, sweep, false, linePaint)
+    }
+}
+
 // Интервал одной аварии в минутах [0..1440] в пределах суток dayDate по Киеву
 internal fun emergencyMinuteRange(e: Emergency, dayDate: LocalDate): Pair<Float, Float>? {
     val dayStartMs = dayDate.atStartOfDay(KYIV).toInstant().toEpochMilli()
@@ -255,18 +297,18 @@ private fun drawRingArc(
 
 // 12 часов: два кольца по 24 получаса (каждый 15°); сектора аварий чуть меньше по внешнему радиусу кольца
 private fun drawRings12(
-    c: Canvas, cx: Float, cy: Float, r: Float, day: Day?, gpvId: Int,
+    c: Canvas, cx: Float, cy: Float, r: Float, day: Day?, baselineDay: Day?, gpvId: Int,
     emRanges: List<Pair<Float, Float>>, dark: Boolean
 ) {
     val textSize = r * 0.085f
-    ring(c, cx, cy, r, r * DIAL_RING_OUTER_OUT, r * DIAL_RING_OUTER_IN, 24, day, gpvId, "12:00–24:00", textSize, emRanges, 720f, 1440f, dark)
-    ring(c, cx, cy, r, r * DIAL_RING_INNER_OUT, r * DIAL_RING_INNER_IN, 0, day, gpvId, "00:00–12:00", textSize, emRanges, 0f, 720f, dark)
+    ring(c, cx, cy, r, r * DIAL_RING_OUTER_OUT, r * DIAL_RING_OUTER_IN, 24, day, baselineDay, gpvId, "12:00–24:00", textSize, emRanges, 720f, 1440f, dark)
+    ring(c, cx, cy, r, r * DIAL_RING_INNER_OUT, r * DIAL_RING_INNER_IN, 0, day, baselineDay, gpvId, "00:00–12:00", textSize, emRanges, 0f, 720f, dark)
 }
 
 // Кольцо: сектора от rIn до rOut, внутри фон циферблата. offset — первый получас кольца.
 private fun ring(
     c: Canvas, cx: Float, cy: Float, rDial: Float, rOut: Float, rIn: Float, offset: Int,
-    day: Day?, gpvId: Int, label: String, textSize: Float,
+    day: Day?, baselineDay: Day?, gpvId: Int, label: String, textSize: Float,
     emRanges: List<Pair<Float, Float>>, minStart: Float, minEnd: Float, dark: Boolean
 ) {
     val box = RectF(cx - rOut, cy - rOut, cx + rOut, cy + rOut)
@@ -277,6 +319,40 @@ private fun ring(
     }
     val innerBg = if (dark) 0xFF1E1E1E.toInt() else Color.WHITE
     c.drawCircle(cx, cy, rIn, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = innerBg })
+
+    if (baselineDay != null && day != null && gpvId >= 0) {
+        val lineW = (rDial * 0.026f).coerceAtLeast(2f)
+        val sepW = (rDial * 0.005f).coerceAtLeast(1f)
+        val rLine = rOut - lineW / 2f
+        val rSep = rOut - lineW - sepW / 2f
+        val lineBox = RectF(cx - rLine, cy - rLine, cx + rLine, cy + rLine)
+        val sepBox = RectF(cx - rSep, cy - rSep, cx + rSep, cy + rSep)
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = lineW
+            strokeCap = Paint.Cap.BUTT
+        }
+        val sepPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = sepW
+            strokeCap = Paint.Cap.BUTT
+            color = innerBg
+        }
+        for (k in 0 until 24) {
+            val slot = offset + k
+            val oldSt = baselineDay.statusAt(gpvId, slot)
+            val curSt = day.statusAt(gpvId, slot)
+            if (!oldSt.isOutageSide() || oldSt == curSt) continue
+            val nextSame = k + 1 < 24 &&
+                baselineDay.statusAt(gpvId, slot + 1) == oldSt &&
+                day.statusAt(gpvId, slot + 1) != oldSt
+            val start = -90f + k * 15f
+            val sweep = if (nextSame) 15.2f else 15f
+            c.drawArc(sepBox, start, sweep, false, sepPaint)
+            linePaint.color = colorOf(oldSt)
+            c.drawArc(lineBox, start, sweep, false, linePaint)
+        }
+    }
 
     if (emRanges.isNotEmpty()) {
         val rEmOut = ringEmergencyOuterRadius(rIn, rOut)
@@ -367,35 +443,53 @@ private fun drawScale(c: Canvas, cx: Float, cy: Float, r: Float, mode12: Boolean
     }
 }
 
-// Стрелка: заострённый клин с контрастной обводкой, круглая втулка в центре
+// Стрелка: стройный клин с контрастным ореолом и ярким синим наконечником
 private fun drawHand(c: Canvas, cx: Float, cy: Float, r: Float, angleDeg: Float, dark: Boolean) {
     val a = rad(angleDeg)
     val dx = cos(a).toFloat()
     val dy = sin(a).toFloat()
     val px = -dy
     val py = dx
-    val tipLen = r * 0.68f
-    val tail = r * 0.10f
-    val half = r * 0.03f
-    val path = Path().apply {
+    val tipLen = r * 0.72f
+    val splitLen = r * 0.46f
+    val tail = r * 0.11f
+    val half = r * 0.028f
+    val splitHalf = r * 0.017f
+    val fullPath = Path().apply {
         moveTo(cx + dx * tipLen, cy + dy * tipLen)
+        lineTo(cx + dx * splitLen + px * splitHalf, cy + dy * splitLen + py * splitHalf)
         lineTo(cx + px * half, cy + py * half)
         lineTo(cx - dx * tail, cy - dy * tail)
         lineTo(cx - px * half, cy - py * half)
+        lineTo(cx + dx * splitLen - px * splitHalf, cy + dy * splitLen - py * splitHalf)
         close()
     }
-    val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (dark) 0xFFF5F5F5.toInt() else 0xFF212121.toInt()
+    val tipPath = Path().apply {
+        moveTo(cx + dx * tipLen, cy + dy * tipLen)
+        lineTo(cx + dx * splitLen + px * splitHalf, cy + dy * splitLen + py * splitHalf)
+        lineTo(cx + dx * splitLen - px * splitHalf, cy + dy * splitLen - py * splitHalf)
+        close()
+    }
+    val halo = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = if (dark) 0xFF121212.toInt() else Color.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = r * if (dark) 0.028f else 0.024f
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+    }
+    val bodyFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = if (dark) 0xFFF5F5F5.toInt() else 0xFF1A1A1A.toInt()
         style = Paint.Style.FILL
     }
-    val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (dark) 0xFF1E1E1E.toInt() else Color.WHITE
-        style = Paint.Style.STROKE
-        strokeWidth = r * 0.012f
-        strokeJoin = Paint.Join.ROUND
+    val tipFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = if (dark) 0xFF2979FF.toInt() else 0xFF1565C0.toInt()
+        style = Paint.Style.FILL
     }
-    c.drawPath(path, fill)
-    c.drawPath(path, edge)
-    c.drawCircle(cx, cy, r * 0.045f, fill)
-    c.drawCircle(cx, cy, r * 0.045f, edge)
+    c.drawPath(fullPath, halo)
+    c.drawPath(fullPath, bodyFill)
+    c.drawPath(tipPath, tipFill)
+    val hubR = r * 0.044f
+    c.drawCircle(cx, cy, hubR, halo)
+    c.drawCircle(cx, cy, hubR, bodyFill)
+    c.drawCircle(cx, cy, r * 0.017f, tipFill)
 }

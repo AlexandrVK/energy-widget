@@ -33,6 +33,7 @@ const {
   upsertProfile,
   deleteProfile,
   loadDaysFromState,
+  loadBaselineDayFromState,
   getCurrentEmergency,
   isDarkAppearance,
 } = require('./storage');
@@ -610,6 +611,7 @@ async function runApp(state, initialProfileId) {
     const dialImg = renderDialImage({
       size: 680,
       day,
+      baselineDay: loadBaselineDayFromState(state, nowMs),
       gpvId: profile.gpvId,
       nowMs,
       badges,
@@ -669,13 +671,15 @@ async function runApp(state, initialProfileId) {
     } else if (day && profile.gpvId >= 0) {
       const seg = slotSegment(day, profile.gpvId, slotAt(nowMs));
       const dot =
-        seg.status === PowerStatus.OUTAGE
+        seg.status === PowerStatus.EXTRA_OUTAGE
           ? '🔴'
-          : seg.status === PowerStatus.POSSIBLE
-            ? '🟡'
-            : seg.status === PowerStatus.POSSIBLE_ON
-              ? '⚪'
-              : '🟢';
+          : seg.status === PowerStatus.OUTAGE
+            ? '🩷'
+            : seg.status === PowerStatus.POSSIBLE
+              ? '🟡'
+              : seg.status === PowerStatus.POSSIBLE_ON
+                ? '⚪'
+                : '🟢';
       stTitle = `${dot} Сейчас: ${statusTitleRu(seg.status)} (${seg.startText} – ${seg.endText})`;
     } else if (profile.gpvId < 0) {
       stTitle = 'Выберите адрес в настройках';

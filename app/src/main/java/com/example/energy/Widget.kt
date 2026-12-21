@@ -320,8 +320,8 @@ fun badgesFor(day: Day?, nowMs: Long, p: AddressProfile): List<String> {
     if (day == null) return emptyList()
     val slot = day.slotAt(nowMs)
     return buildList {
-        if (p.gavId >= 0 && day.statusAt(p.gavId, slot) == PowerStatus.OUTAGE) add("ГАВ")
-        if (SGAV_IDS.any { day.statusAt(it, slot) == PowerStatus.OUTAGE }) add("СГАВ")
+        if (p.gavId >= 0 && day.statusAt(p.gavId, slot).isHardOutage()) add("ГАВ")
+        if (SGAV_IDS.any { day.statusAt(it, slot).isHardOutage() }) add("СГАВ")
     }
 }
 
@@ -407,7 +407,8 @@ fun renderWidget(ctx: Context, mgr: AppWidgetManager, id: Int) {
             emergencies = activeEmergencies(ctx, now, p.houseId),
             info = infoLines(ctx, p),
             mode12 = p.mode12,
-            dark = isDarkTheme(ctx, p.theme)
+            dark = isDarkTheme(ctx, p.theme),
+            baselineDay = today?.let { loadBaselineDay(ctx, it.date) }
         )
     }
 

@@ -4,6 +4,7 @@ const { COLORS, PowerStatus } = require('./constants');
 const {
   currentDay,
   slotAt,
+  isHardOutage,
   isOutageSide,
   slotSegment,
   daySegments,
@@ -17,6 +18,7 @@ const {
   kyivTime,
 } = require('./logic');
 const {
+  loadBaselineDayFromState,
   getCurrentEmergency,
   getNextEmergencyBoundaryMs,
   isDarkAppearance,
@@ -54,13 +56,15 @@ function buildAccessoryInline(profile, day, nowMs, emergency) {
   } else {
     const seg = slotSegment(day, profile.gpvId, slotAt(nowMs));
     const icon =
-      seg.status === PowerStatus.OUTAGE
+      seg.status === PowerStatus.EXTRA_OUTAGE
         ? '🔴'
-        : seg.status === PowerStatus.POSSIBLE
-          ? '🟡'
-          : seg.status === PowerStatus.POSSIBLE_ON
-            ? '⚪'
-            : '🟢';
+        : seg.status === PowerStatus.OUTAGE
+          ? '🩷'
+          : seg.status === PowerStatus.POSSIBLE
+            ? '🟡'
+            : seg.status === PowerStatus.POSSIBLE_ON
+              ? '⚪'
+              : '🟢';
     text = `${icon} ${statusTitleRu(seg.status)} до ${seg.endText}`;
   }
   w.addText(text);
@@ -82,7 +86,7 @@ function buildAccessoryCircular(profile, day, nowMs, emergency) {
   } else if (day && profile.gpvId >= 0) {
     const seg = slotSegment(day, profile.gpvId, slotAt(nowMs));
     top =
-      seg.status === PowerStatus.OUTAGE
+      isHardOutage(seg.status)
         ? 'НЕТ'
         : seg.status === PowerStatus.POSSIBLE
           ? 'ВОЗМ'
@@ -150,6 +154,7 @@ function buildWidget(state, profile, days, nowMs, opts) {
   const family = (opts && opts.family) || config.widgetFamily || 'small';
   const pinnedByParam = Boolean(opts && opts.pinnedByParam);
   const day = currentDay(days, nowMs);
+  const baselineDay = loadBaselineDayFromState(state, nowMs);
   const emergency = getCurrentEmergency(state, nowMs, profile.houseId);
   const nextEmBoundary = getNextEmergencyBoundaryMs(state, nowMs, profile.houseId);
   const refreshAfterDate = new Date(
@@ -192,6 +197,7 @@ function buildWidget(state, profile, days, nowMs, opts) {
     const dialImg = renderDialImage({
       size: 540,
       day,
+      baselineDay,
       gpvId: profile.gpvId,
       nowMs,
       badges,
@@ -217,6 +223,7 @@ function buildWidget(state, profile, days, nowMs, opts) {
     const dialImg = renderDialImage({
       size: 500,
       day,
+      baselineDay,
       gpvId: profile.gpvId,
       nowMs,
       badges,
@@ -351,6 +358,7 @@ function buildWidget(state, profile, days, nowMs, opts) {
   const dialImg = renderDialImage({
     size: 760,
     day,
+    baselineDay,
     gpvId: profile.gpvId,
     nowMs,
     badges,

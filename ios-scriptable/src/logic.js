@@ -127,8 +127,16 @@ function isLightSide(status) {
   return status === PowerStatus.POWER_ON || status === PowerStatus.POSSIBLE_ON;
 }
 
+function isHardOutage(status) {
+  return status === PowerStatus.OUTAGE || status === PowerStatus.EXTRA_OUTAGE;
+}
+
 function isOutageSide(status) {
-  return status === PowerStatus.POSSIBLE || status === PowerStatus.OUTAGE;
+  return (
+    status === PowerStatus.POSSIBLE ||
+    status === PowerStatus.OUTAGE ||
+    status === PowerStatus.EXTRA_OUTAGE
+  );
 }
 
 // Серая зона считается подвидом зелёной, поэтому «зелёный ↔ серый» не вызывает уведомление
@@ -145,7 +153,9 @@ function parseDays(jsonOrArr) {
     const series = Array.isArray(d.series) ? d.series : [];
     for (const s of series) {
       let st;
-      if (s.type === 'OFF' || s.type === 'SURE_OFF') {
+      if (s.type === 'SURE_OFF') {
+        st = PowerStatus.EXTRA_OUTAGE;
+      } else if (s.type === 'OFF') {
         st = PowerStatus.OUTAGE;
       } else if (s.type === 'PROBABLY_OFF') {
         st = PowerStatus.POSSIBLE;
@@ -284,10 +294,10 @@ function badgesFor(day, nowMs, profile) {
   if (!day || !profile) return [];
   const slot = slotAt(nowMs);
   const out = [];
-  if (profile.gavId >= 0 && statusAt(day, profile.gavId, slot) === PowerStatus.OUTAGE) {
+  if (profile.gavId >= 0 && isHardOutage(statusAt(day, profile.gavId, slot))) {
     out.push('ГАВ');
   }
-  if (SGAV_IDS.some((id) => statusAt(day, id, slot) === PowerStatus.OUTAGE)) {
+  if (SGAV_IDS.some((id) => isHardOutage(statusAt(day, id, slot)))) {
     out.push('СГАВ');
   }
   return out;
@@ -386,14 +396,16 @@ function hasScheduleChanged(oldDays, newDays, prevFetchedAtMs, nowMs, profile) {
 }
 
 function statusNameRu(status) {
-  if (status === PowerStatus.OUTAGE) return 'точно без света';
+  if (status === PowerStatus.EXTRA_OUTAGE) return 'дополнительное отключение';
+  if (status === PowerStatus.OUTAGE) return 'прогнозируемое отключение';
   if (status === PowerStatus.POSSIBLE) return 'возможно без света';
   if (status === PowerStatus.POSSIBLE_ON) return 'возможно со светом';
   return 'свет есть';
 }
 
 function statusTitleRu(status) {
-  if (status === PowerStatus.OUTAGE) return 'Отключение';
+  if (status === PowerStatus.EXTRA_OUTAGE) return 'Доп. отключение';
+  if (status === PowerStatus.OUTAGE) return 'Прогн. отключение';
   if (status === PowerStatus.POSSIBLE) return 'Возможно отключение';
   if (status === PowerStatus.POSSIBLE_ON) return 'Возможно со светом';
   return 'Свет есть';
@@ -467,6 +479,7 @@ module.exports = {
   slotAt,
   slotTime,
   isLightSide,
+  isHardOutage,
   isOutageSide,
   alertStatus,
   parseDays,

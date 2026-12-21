@@ -1,9 +1,10 @@
 'use strict';
 
 const { SLOTS, PowerStatus, COLORS } = require('./constants');
-const { kyivParts, kyivTime, statusAt } = require('./logic');
+const { kyivParts, kyivTime, statusAt, isOutageSide } = require('./logic');
 
 function colorOf(status) {
+  if (status === PowerStatus.EXTRA_OUTAGE) return COLORS.EXTRA_OUTAGE;
   if (status === PowerStatus.OUTAGE) return COLORS.OUTAGE;
   if (status === PowerStatus.POSSIBLE) return COLORS.POSSIBLE;
   if (status === PowerStatus.POSSIBLE_ON) return COLORS.POSSIBLE_ON;
@@ -120,16 +121,51 @@ function strokeRoundedRect(dc, x, y, w, h, radius, colorHex, lineWidth) {
   dc.strokePath();
 }
 
-function drawPie24(dc, cx, cy, r, day, gpvId, dark) {
+function strokeArcBand(dc, cx, cy, radius, startDeg, endDeg, lineWidth, colorHex) {
+  const steps = Math.max(4, Math.ceil(Math.abs(endDeg - startDeg) / 1.5));
+  const path = new Path();
+  for (let s = 0; s <= steps; s++) {
+    const a = degToRad(startDeg + ((endDeg - startDeg) * s) / steps);
+    const pt = new Point(cx + radius * Math.cos(a), cy + radius * Math.sin(a));
+    if (s === 0) path.move(pt);
+    else path.addLine(pt);
+  }
+  dc.setStrokeColor(new Color(colorHex));
+  dc.setLineWidth(lineWidth);
+  dc.addPath(path);
+  dc.strokePath();
+}
+
+function drawPie24(dc, cx, cy, r, day, baselineDay, gpvId, dark) {
   const rPie = r * 0.74;
   for (let i = 0; i < SLOTS; i++) {
     const start = -90 + i * 7.5;
     const end = start + 7.5 + (i < SLOTS - 1 ? 0.25 : 0);
     fillSector(dc, cx, cy, rPie, start, end, statusHex(day, gpvId, i, dark));
   }
+  if (baselineDay && day && gpvId >= 0) {
+    const dialBg = dark ? COLORS.DIAL_BG_DARK : COLORS.DIAL_BG_LIGHT;
+    const lineW = Math.max(2.5, r * 0.032);
+    const sepW = Math.max(1, r * 0.006);
+    const rLine = rPie - lineW / 2;
+    const rSep = rPie - lineW - sepW / 2;
+    for (let i = 0; i < SLOTS; i++) {
+      const oldSt = statusAt(baselineDay, gpvId, i);
+      const curSt = statusAt(day, gpvId, i);
+      if (!isOutageSide(oldSt) || oldSt === curSt) continue;
+      const nextSame =
+        i + 1 < SLOTS &&
+        statusAt(baselineDay, gpvId, i + 1) === oldSt &&
+        statusAt(day, gpvId, i + 1) !== oldSt;
+      const start = -90 + i * 7.5;
+      const end = start + (nextSame ? 7.7 : 7.5);
+      strokeArcBand(dc, cx, cy, rSep, start, end, sepW, dialBg);
+      strokeArcBand(dc, cx, cy, rLine, start, end, lineW, colorOf(oldSt));
+    }
+  }
 }
 
-function drawRing(dc, cx, cy, rOut, rIn, offset, day, gpvId, label, textSize, dark) {
+function drawRing(dc, cx, cy, rDial, rOut, rIn, offset, day, baselineDay, gpvId, label, textSize, dark) {
   for (let k = 0; k < 24; k++) {
     const start = -90 + k * 15;
     const end = start + 15 + (k < 23 ? 0.25 : 0);
@@ -139,15 +175,36 @@ function drawRing(dc, cx, cy, rOut, rIn, offset, day, gpvId, label, textSize, da
   dc.setFillColor(new Color(innerBg));
   dc.fillEllipse(new Rect(cx - rIn, cy - rIn, rIn * 2, rIn * 2));
 
+  if (baselineDay && day && gpvId >= 0) {
+    const lineW = Math.max(2, rDial * 0.026);
+    const sepW = Math.max(1, rDial * 0.005);
+    const rLine = rOut - lineW / 2;
+    const rSep = rOut - lineW - sepW / 2;
+    for (let k = 0; k < 24; k++) {
+      const slot = offset + k;
+      const oldSt = statusAt(baselineDay, gpvId, slot);
+      const curSt = statusAt(day, gpvId, slot);
+      if (!isOutageSide(oldSt) || oldSt === curSt) continue;
+      const nextSame =
+        k + 1 < 24 &&
+        statusAt(baselineDay, gpvId, slot + 1) === oldSt &&
+        statusAt(day, gpvId, slot + 1) !== oldSt;
+      const start = -90 + k * 15;
+      const end = start + (nextSame ? 15.2 : 15);
+      strokeArcBand(dc, cx, cy, rSep, start, end, sepW, innerBg);
+      strokeArcBand(dc, cx, cy, rLine, start, end, lineW, colorOf(oldSt));
+    }
+  }
+
   const rMid = (rOut + rIn) / 2;
   const textColor = dark ? COLORS.TEXT_DARK : COLORS.TEXT_LIGHT;
   drawHaloText(dc, label, cx, cy - rMid, textSize, true, textColor, innerBg);
 }
 
-function drawRings12(dc, cx, cy, r, day, gpvId, dark) {
+function drawRings12(dc, cx, cy, r, day, baselineDay, gpvId, dark) {
   const textSize = r * 0.072;
-  drawRing(dc, cx, cy, r * 0.74, r * 0.52, 24, day, gpvId, '12:00–24:00', textSize, dark);
-  drawRing(dc, cx, cy, r * 0.49, r * 0.27, 0, day, gpvId, '00:00–12:00', textSize, dark);
+  drawRing(dc, cx, cy, r, r * 0.74, r * 0.52, 24, day, baselineDay, gpvId, '12:00–24:00', textSize, dark);
+  drawRing(dc, cx, cy, r, r * 0.49, r * 0.27, 0, day, baselineDay, gpvId, '00:00–12:00', textSize, dark);
 }
 
 function drawScale(dc, cx, cy, r, mode12, dark) {
@@ -197,42 +254,63 @@ function drawHand(dc, cx, cy, r, angleDeg, dark) {
   const px = -dy;
   const py = dx;
 
-  const tipLen = r * 0.68;
-  const tail = r * 0.10;
-  const half = r * 0.03;
+  const tipLen = r * 0.72;
+  const splitLen = r * 0.46;
+  const tail = r * 0.11;
+  const half = r * 0.028;
+  const splitHalf = r * 0.017;
 
-  const path = new Path();
-  path.move(new Point(cx + dx * tipLen, cy + dy * tipLen));
-  path.addLine(new Point(cx + px * half, cy + py * half));
-  path.addLine(new Point(cx - dx * tail, cy - dy * tail));
-  path.addLine(new Point(cx - px * half, cy - py * half));
-  path.closeSubpath();
+  const fullPath = new Path();
+  fullPath.move(new Point(cx + dx * tipLen, cy + dy * tipLen));
+  fullPath.addLine(new Point(cx + dx * splitLen + px * splitHalf, cy + dy * splitLen + py * splitHalf));
+  fullPath.addLine(new Point(cx + px * half, cy + py * half));
+  fullPath.addLine(new Point(cx - dx * tail, cy - dy * tail));
+  fullPath.addLine(new Point(cx - px * half, cy - py * half));
+  fullPath.addLine(new Point(cx + dx * splitLen - px * splitHalf, cy + dy * splitLen - py * splitHalf));
+  fullPath.closeSubpath();
 
-  const fillColor = new Color(dark ? COLORS.HAND_DARK : COLORS.HAND_LIGHT);
-  const edgeColor = new Color(dark ? COLORS.DIAL_BG_DARK : COLORS.DIAL_BG_LIGHT);
+  const tipPath = new Path();
+  tipPath.move(new Point(cx + dx * tipLen, cy + dy * tipLen));
+  tipPath.addLine(new Point(cx + dx * splitLen + px * splitHalf, cy + dy * splitLen + py * splitHalf));
+  tipPath.addLine(new Point(cx + dx * splitLen - px * splitHalf, cy + dy * splitLen - py * splitHalf));
+  tipPath.closeSubpath();
 
-  dc.setFillColor(fillColor);
-  dc.addPath(path);
-  dc.fillPath();
+  const haloColor = new Color(dark ? COLORS.HAND_HALO_DARK : COLORS.HAND_HALO_LIGHT);
+  const bodyColor = new Color(dark ? COLORS.HAND_DARK : COLORS.HAND_LIGHT);
+  const tipColor = new Color(dark ? COLORS.HAND_TIP_DARK : COLORS.HAND_TIP_LIGHT);
+  const haloWidth = r * (dark ? 0.028 : 0.024);
 
-  dc.setStrokeColor(edgeColor);
-  dc.setLineWidth(r * 0.012);
-  dc.addPath(path);
+  dc.setStrokeColor(haloColor);
+  dc.setLineWidth(haloWidth);
+  dc.addPath(fullPath);
   dc.strokePath();
 
-  const hubR = r * 0.045;
+  dc.setFillColor(bodyColor);
+  dc.addPath(fullPath);
+  dc.fillPath();
+
+  dc.setFillColor(tipColor);
+  dc.addPath(tipPath);
+  dc.fillPath();
+
+  const hubR = r * 0.044;
   const hubRect = new Rect(cx - hubR, cy - hubR, hubR * 2, hubR * 2);
-  dc.setFillColor(fillColor);
-  dc.fillEllipse(hubRect);
-  dc.setStrokeColor(edgeColor);
-  dc.setLineWidth(r * 0.012);
+  dc.setStrokeColor(haloColor);
+  dc.setLineWidth(haloWidth);
   dc.strokeEllipse(hubRect);
+  dc.setFillColor(bodyColor);
+  dc.fillEllipse(hubRect);
+
+  const dotR = r * 0.017;
+  dc.setFillColor(tipColor);
+  dc.fillEllipse(new Rect(cx - dotR, cy - dotR, dotR * 2, dotR * 2));
 }
 
 // Рисует циферблат size x size в Scriptable DrawContext и возвращает Image
 function renderDialImage(opts) {
   const size = opts.size || 600;
   const day = opts.day || null;
+  const baselineDay = opts.baselineDay || null;
   const gpvId = opts.gpvId !== undefined ? opts.gpvId : -1;
   const nowMs = opts.nowMs || Date.now();
   const badges = opts.badges || [];
@@ -259,9 +337,9 @@ function renderDialImage(opts) {
 
   // Сектора и шкала
   if (mode12) {
-    drawRings12(dc, cx, cy, r, day, gpvId, dark);
+    drawRings12(dc, cx, cy, r, day, baselineDay, gpvId, dark);
   } else {
-    drawPie24(dc, cx, cy, r, day, gpvId, dark);
+    drawPie24(dc, cx, cy, r, day, baselineDay, gpvId, dark);
   }
   drawScale(dc, cx, cy, r, mode12, dark);
 

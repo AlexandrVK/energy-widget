@@ -1,7 +1,7 @@
 'use strict';
 
-const SCRIPT_VERSION = '1.1.1';
-const SCRIPT_BUILD = 4;
+const SCRIPT_VERSION = '1.2.0';
+const SCRIPT_BUILD = 5;
 
 const SLOTS = 48; // получасы в сутках
 const TYPE_GPV = 3; // справочник ГПВ
@@ -23,6 +23,7 @@ const PowerStatus = {
   POSSIBLE_ON: 1,
   POSSIBLE: 2,
   OUTAGE: 3,
+  EXTRA_OUTAGE: 4,
 };
 
 const ThemeMode = {
@@ -56,7 +57,8 @@ const COLORS = {
   POWER_ON: '#2E7D32',
   POSSIBLE_ON: '#9E9E9E',
   POSSIBLE: '#F9A825',
-  OUTAGE: '#C62828',
+  OUTAGE: '#D85A78',
+  EXTRA_OUTAGE: '#D50000',
   UNKNOWN_LIGHT: '#9E9E9E',
   UNKNOWN_DARK: '#555555',
   DIAL_BG_LIGHT: '#FFFFFF',
@@ -65,8 +67,12 @@ const COLORS = {
   TICK_DARK: '#B0B0B0',
   TEXT_LIGHT: '#212121',
   TEXT_DARK: '#EEEEEE',
-  HAND_LIGHT: '#212121',
+  HAND_LIGHT: '#1A1A1A',
   HAND_DARK: '#F5F5F5',
+  HAND_TIP_LIGHT: '#1565C0',
+  HAND_TIP_DARK: '#2979FF',
+  HAND_HALO_LIGHT: '#FFFFFF',
+  HAND_HALO_DARK: '#121212',
   PLATE_BG_LIGHT: '#FFFFFF',
   PLATE_BG_DARK: '#2B2B2B',
   PLATE_STROKE_DARK: '#4A4A4A',

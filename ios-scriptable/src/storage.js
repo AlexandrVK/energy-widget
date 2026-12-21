@@ -1,7 +1,7 @@
 'use strict';
 
 const { ThemeMode } = require('./constants');
-const { normalizeTheme, parseDays, activeEmergency } = require('./logic');
+const { normalizeTheme, parseDays, activeEmergency, currentDay, kyivDateKey } = require('./logic');
 
 const DATA_DIR_NAME = 'energy-widget-data';
 const STATE_FILE_NAME = 'state.json';
@@ -59,6 +59,8 @@ function createDefaultState() {
     profiles: [first],
     activeProfileId: first.id,
     scheduleJson: '[]',
+    baselineDate: '',
+    baselineScheduleJson: '[]',
     fetchedAt: 0,
     failed: false,
     emergencyFailed: false,
@@ -109,6 +111,9 @@ async function loadState() {
       profiles,
       activeProfileId,
       scheduleJson: typeof parsed.scheduleJson === 'string' ? parsed.scheduleJson : '[]',
+      baselineDate: typeof parsed.baselineDate === 'string' ? parsed.baselineDate : '',
+      baselineScheduleJson:
+        typeof parsed.baselineScheduleJson === 'string' ? parsed.baselineScheduleJson : '[]',
       fetchedAt: Number(parsed.fetchedAt) || 0,
       failed: Boolean(parsed.failed),
       emergencyFailed: Boolean(parsed.emergencyFailed),
@@ -178,6 +183,16 @@ function loadDaysFromState(state) {
     return parseDays(state.scheduleJson || '[]');
   } catch (_) {
     return [];
+  }
+}
+
+// Исходное расписание наступивших суток (после 00:00) для отображения линии изменений
+function loadBaselineDayFromState(state, nowMs) {
+  if (!state || !state.baselineDate || state.baselineDate !== kyivDateKey(nowMs)) return null;
+  try {
+    return currentDay(parseDays(state.baselineScheduleJson || '[]'), nowMs);
+  } catch (_) {
+    return null;
   }
 }
 
@@ -267,6 +282,7 @@ module.exports = {
   upsertProfile,
   deleteProfile,
   loadDaysFromState,
+  loadBaselineDayFromState,
   getHouseEmergencies,
   getCurrentEmergency,
   getNextEmergencyBoundaryMs,

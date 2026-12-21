@@ -26,6 +26,8 @@ const val CATCHUP_WORK = "energy_catchup"
 const val KEY_WORK_CATCHUP = "catchup"
 const val KEY_WORK_MANUAL = "manual"
 private const val API_SCHEDULE = "https://off.energy.mk.ua/api/v2/schedule/active"
+private const val KEY_BASELINE_DATE = "baseline_date"
+private const val KEY_BASELINE_SCHEDULE = "baseline_schedule"
 private val scheduleLock = Any()
 private val scheduleReqSeq = AtomicLong(0L)
 private var lastScheduleSuccessSeq = 0L
@@ -36,10 +38,12 @@ enum class PowerStatus {
     POWER_ON,
     POSSIBLE_ON,
     POSSIBLE,
-    OUTAGE;
+    OUTAGE,
+    EXTRA_OUTAGE;
 
     fun isLightSide(): Boolean = this == POWER_ON || this == POSSIBLE_ON
-    fun isOutageSide(): Boolean = this == POSSIBLE || this == OUTAGE
+    fun isHardOutage(): Boolean = this == OUTAGE || this == EXTRA_OUTAGE
+    fun isOutageSide(): Boolean = this == POSSIBLE || this == OUTAGE || this == EXTRA_OUTAGE
 }
 
 class Day(
@@ -89,7 +93,8 @@ fun parseDays(json: String): List<Day> {
         for (j in 0 until series.length()) {
             val s = series.getJSONObject(j)
             val st = when (s.getString("type")) {
-                "OFF", "SURE_OFF" -> PowerStatus.OUTAGE
+                "SURE_OFF" -> PowerStatus.EXTRA_OUTAGE
+                "OFF" -> PowerStatus.OUTAGE
                 "PROBABLY_OFF" -> PowerStatus.POSSIBLE
                 "POSSIBLE_OUTAGE" -> PowerStatus.POSSIBLE_ON
                 else -> continue
@@ -190,6 +195,24 @@ fun refreshSchedule(
                         .putString("schedule", json)
                         .putLong("fetched_at", nowMs)
                         .putBoolean("failed", false)
+                    // Фиксируем базовый снимок суток: первое официальное расписание уже после 00:00 наступивших суток
+                    val todayDate = Instant.ofEpochMilli(nowMs).atZone(KYIV).toLocalDate()
+                    val todayDateStr = todayDate.toString()
+                    val savedBaselineDate = prefs(ctx).getString(KEY_BASELINE_DATE, null)
+                    if (savedBaselineDate != todayDateStr && newDays.any { it.date == todayDate }) {
+                        val prevScheduleJson = prefs(ctx).getString("schedule", null)
+                        val prevFetchedToday = prevFetchedAt > 0L &&
+                            Instant.ofEpochMilli(prevFetchedAt).atZone(KYIV).toLocalDate() == todayDate
+                        val baselineJson = if (prevFetchedToday && !prevScheduleJson.isNullOrEmpty() &&
+                            oldDays.any { it.date == todayDate }
+                        ) {
+                            prevScheduleJson
+                        } else {
+                            json
+                        }
+                        editor.putString(KEY_BASELINE_DATE, todayDateStr)
+                        editor.putString(KEY_BASELINE_SCHEDULE, baselineJson)
+                    }
                     val newTomorrow = tomorrowDay(newDays, nowMs)
                     if (newTomorrow != null) {
                         editor.putString(KEY_LAST_FORECAST_DATE, newTomorrow.date.toString())
@@ -238,6 +261,18 @@ fun loadDays(ctx: Context): List<Day> = try {
     parseDays(prefs(ctx).getString("schedule", "[]") ?: "[]")
 } catch (e: Exception) {
     emptyList()
+}
+
+// Исходное расписание наступивших суток (зафиксированное после 00:00) для отображения следа изменений
+fun loadBaselineDay(ctx: Context, date: LocalDate): Day? {
+    val p = prefs(ctx)
+    if (p.getString(KEY_BASELINE_DATE, null) != date.toString()) return null
+    val raw = p.getString(KEY_BASELINE_SCHEDULE, null) ?: return null
+    return try {
+        parseDays(raw).firstOrNull { it.date == date }
+    } catch (_: Exception) {
+        null
+    }
 }
 
 fun currentDay(days: List<Day>, nowMs: Long): Day? {

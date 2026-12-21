@@ -3,7 +3,7 @@
 // icon-color: deep-green; icon-glyph: bolt;
 
 // Энергия — виджет графика отключений для Николаева (iOS / Scriptable)
-// Версия 1.1.1 (сборка 4)
+// Версия 1.2.0 (сборка 5)
 // Собрано автоматически из ios-scriptable/src/. Не редактируйте вручную, если используете сборку.
 
 (function () {
@@ -13,8 +13,8 @@
   './constants': function(require, module, exports) {
 'use strict';
 
-const SCRIPT_VERSION = '1.1.1';
-const SCRIPT_BUILD = 4;
+const SCRIPT_VERSION = '1.2.0';
+const SCRIPT_BUILD = 5;
 
 const SLOTS = 48; // получасы в сутках
 const TYPE_GPV = 3; // справочник ГПВ
@@ -36,6 +36,7 @@ const PowerStatus = {
   POSSIBLE_ON: 1,
   POSSIBLE: 2,
   OUTAGE: 3,
+  EXTRA_OUTAGE: 4,
 };
 
 const ThemeMode = {
@@ -69,7 +70,8 @@ const COLORS = {
   POWER_ON: '#2E7D32',
   POSSIBLE_ON: '#9E9E9E',
   POSSIBLE: '#F9A825',
-  OUTAGE: '#C62828',
+  OUTAGE: '#D85A78',
+  EXTRA_OUTAGE: '#D50000',
   UNKNOWN_LIGHT: '#9E9E9E',
   UNKNOWN_DARK: '#555555',
   DIAL_BG_LIGHT: '#FFFFFF',
@@ -78,8 +80,12 @@ const COLORS = {
   TICK_DARK: '#B0B0B0',
   TEXT_LIGHT: '#212121',
   TEXT_DARK: '#EEEEEE',
-  HAND_LIGHT: '#212121',
+  HAND_LIGHT: '#1A1A1A',
   HAND_DARK: '#F5F5F5',
+  HAND_TIP_LIGHT: '#1565C0',
+  HAND_TIP_DARK: '#2979FF',
+  HAND_HALO_LIGHT: '#FFFFFF',
+  HAND_HALO_DARK: '#121212',
   PLATE_BG_LIGHT: '#FFFFFF',
   PLATE_BG_DARK: '#2B2B2B',
   PLATE_STROKE_DARK: '#4A4A4A',
@@ -246,8 +252,16 @@ function isLightSide(status) {
   return status === PowerStatus.POWER_ON || status === PowerStatus.POSSIBLE_ON;
 }
 
+function isHardOutage(status) {
+  return status === PowerStatus.OUTAGE || status === PowerStatus.EXTRA_OUTAGE;
+}
+
 function isOutageSide(status) {
-  return status === PowerStatus.POSSIBLE || status === PowerStatus.OUTAGE;
+  return (
+    status === PowerStatus.POSSIBLE ||
+    status === PowerStatus.OUTAGE ||
+    status === PowerStatus.EXTRA_OUTAGE
+  );
 }
 
 // Серая зона считается подвидом зелёной, поэтому «зелёный ↔ серый» не вызывает уведомление
@@ -264,7 +278,9 @@ function parseDays(jsonOrArr) {
     const series = Array.isArray(d.series) ? d.series : [];
     for (const s of series) {
       let st;
-      if (s.type === 'OFF' || s.type === 'SURE_OFF') {
+      if (s.type === 'SURE_OFF') {
+        st = PowerStatus.EXTRA_OUTAGE;
+      } else if (s.type === 'OFF') {
         st = PowerStatus.OUTAGE;
       } else if (s.type === 'PROBABLY_OFF') {
         st = PowerStatus.POSSIBLE;
@@ -403,10 +419,10 @@ function badgesFor(day, nowMs, profile) {
   if (!day || !profile) return [];
   const slot = slotAt(nowMs);
   const out = [];
-  if (profile.gavId >= 0 && statusAt(day, profile.gavId, slot) === PowerStatus.OUTAGE) {
+  if (profile.gavId >= 0 && isHardOutage(statusAt(day, profile.gavId, slot))) {
     out.push('ГАВ');
   }
-  if (SGAV_IDS.some((id) => statusAt(day, id, slot) === PowerStatus.OUTAGE)) {
+  if (SGAV_IDS.some((id) => isHardOutage(statusAt(day, id, slot)))) {
     out.push('СГАВ');
   }
   return out;
@@ -505,14 +521,16 @@ function hasScheduleChanged(oldDays, newDays, prevFetchedAtMs, nowMs, profile) {
 }
 
 function statusNameRu(status) {
-  if (status === PowerStatus.OUTAGE) return 'точно без света';
+  if (status === PowerStatus.EXTRA_OUTAGE) return 'дополнительное отключение';
+  if (status === PowerStatus.OUTAGE) return 'прогнозируемое отключение';
   if (status === PowerStatus.POSSIBLE) return 'возможно без света';
   if (status === PowerStatus.POSSIBLE_ON) return 'возможно со светом';
   return 'свет есть';
 }
 
 function statusTitleRu(status) {
-  if (status === PowerStatus.OUTAGE) return 'Отключение';
+  if (status === PowerStatus.EXTRA_OUTAGE) return 'Доп. отключение';
+  if (status === PowerStatus.OUTAGE) return 'Прогн. отключение';
   if (status === PowerStatus.POSSIBLE) return 'Возможно отключение';
   if (status === PowerStatus.POSSIBLE_ON) return 'Возможно со светом';
   return 'Свет есть';
@@ -586,6 +604,7 @@ module.exports = {
   slotAt,
   slotTime,
   isLightSide,
+  isHardOutage,
   isOutageSide,
   alertStatus,
   parseDays,
@@ -621,7 +640,7 @@ module.exports = {
 'use strict';
 
 const { ThemeMode } = require('./constants');
-const { normalizeTheme, parseDays, activeEmergency } = require('./logic');
+const { normalizeTheme, parseDays, activeEmergency, currentDay, kyivDateKey } = require('./logic');
 
 const DATA_DIR_NAME = 'energy-widget-data';
 const STATE_FILE_NAME = 'state.json';
@@ -679,6 +698,8 @@ function createDefaultState() {
     profiles: [first],
     activeProfileId: first.id,
     scheduleJson: '[]',
+    baselineDate: '',
+    baselineScheduleJson: '[]',
     fetchedAt: 0,
     failed: false,
     emergencyFailed: false,
@@ -729,6 +750,9 @@ async function loadState() {
       profiles,
       activeProfileId,
       scheduleJson: typeof parsed.scheduleJson === 'string' ? parsed.scheduleJson : '[]',
+      baselineDate: typeof parsed.baselineDate === 'string' ? parsed.baselineDate : '',
+      baselineScheduleJson:
+        typeof parsed.baselineScheduleJson === 'string' ? parsed.baselineScheduleJson : '[]',
       fetchedAt: Number(parsed.fetchedAt) || 0,
       failed: Boolean(parsed.failed),
       emergencyFailed: Boolean(parsed.emergencyFailed),
@@ -798,6 +822,16 @@ function loadDaysFromState(state) {
     return parseDays(state.scheduleJson || '[]');
   } catch (_) {
     return [];
+  }
+}
+
+// Исходное расписание наступивших суток (после 00:00) для отображения линии изменений
+function loadBaselineDayFromState(state, nowMs) {
+  if (!state || !state.baselineDate || state.baselineDate !== kyivDateKey(nowMs)) return null;
+  try {
+    return currentDay(parseDays(state.baselineScheduleJson || '[]'), nowMs);
+  } catch (_) {
+    return null;
   }
 }
 
@@ -887,6 +921,7 @@ module.exports = {
   upsertProfile,
   deleteProfile,
   loadDaysFromState,
+  loadBaselineDayFromState,
   getHouseEmergencies,
   getCurrentEmergency,
   getNextEmergencyBoundaryMs,
@@ -909,8 +944,10 @@ const {
   UPDATE_RAW_URL,
 } = require('./constants');
 const {
+  kyivDateKey,
   kyivRangeSeconds,
   parseDays,
+  currentDay,
   parseNamed,
   parseAddressQueues,
   parseEmergencyItems,
@@ -1097,6 +1134,17 @@ async function refreshSchedule(state, opts) {
       const oldDays = prevFetchedAt > 0 ? loadDaysFromState(state) : [];
       const changed = hasScheduleChanged(oldDays, newDays, prevFetchedAt, nowMs, profile);
 
+      // Фиксируем базовый снимок суток: первое официальное расписание уже после 00:00 наступивших суток
+      const todayKey = kyivDateKey(nowMs);
+      if (state.baselineDate !== todayKey && currentDay(newDays, nowMs)) {
+        const prevFetchedToday = prevFetchedAt > 0 && kyivDateKey(prevFetchedAt) === todayKey;
+        state.baselineScheduleJson =
+          prevFetchedToday && state.scheduleJson && currentDay(oldDays, nowMs)
+            ? state.scheduleJson
+            : json;
+        state.baselineDate = todayKey;
+      }
+
       state.scheduleJson = json;
       state.fetchedAt = nowMs;
       state.failed = false;
@@ -1146,9 +1194,10 @@ module.exports = {
 'use strict';
 
 const { SLOTS, PowerStatus, COLORS } = require('./constants');
-const { kyivParts, kyivTime, statusAt } = require('./logic');
+const { kyivParts, kyivTime, statusAt, isOutageSide } = require('./logic');
 
 function colorOf(status) {
+  if (status === PowerStatus.EXTRA_OUTAGE) return COLORS.EXTRA_OUTAGE;
   if (status === PowerStatus.OUTAGE) return COLORS.OUTAGE;
   if (status === PowerStatus.POSSIBLE) return COLORS.POSSIBLE;
   if (status === PowerStatus.POSSIBLE_ON) return COLORS.POSSIBLE_ON;
@@ -1265,16 +1314,51 @@ function strokeRoundedRect(dc, x, y, w, h, radius, colorHex, lineWidth) {
   dc.strokePath();
 }
 
-function drawPie24(dc, cx, cy, r, day, gpvId, dark) {
+function strokeArcBand(dc, cx, cy, radius, startDeg, endDeg, lineWidth, colorHex) {
+  const steps = Math.max(4, Math.ceil(Math.abs(endDeg - startDeg) / 1.5));
+  const path = new Path();
+  for (let s = 0; s <= steps; s++) {
+    const a = degToRad(startDeg + ((endDeg - startDeg) * s) / steps);
+    const pt = new Point(cx + radius * Math.cos(a), cy + radius * Math.sin(a));
+    if (s === 0) path.move(pt);
+    else path.addLine(pt);
+  }
+  dc.setStrokeColor(new Color(colorHex));
+  dc.setLineWidth(lineWidth);
+  dc.addPath(path);
+  dc.strokePath();
+}
+
+function drawPie24(dc, cx, cy, r, day, baselineDay, gpvId, dark) {
   const rPie = r * 0.74;
   for (let i = 0; i < SLOTS; i++) {
     const start = -90 + i * 7.5;
     const end = start + 7.5 + (i < SLOTS - 1 ? 0.25 : 0);
     fillSector(dc, cx, cy, rPie, start, end, statusHex(day, gpvId, i, dark));
   }
+  if (baselineDay && day && gpvId >= 0) {
+    const dialBg = dark ? COLORS.DIAL_BG_DARK : COLORS.DIAL_BG_LIGHT;
+    const lineW = Math.max(2.5, r * 0.032);
+    const sepW = Math.max(1, r * 0.006);
+    const rLine = rPie - lineW / 2;
+    const rSep = rPie - lineW - sepW / 2;
+    for (let i = 0; i < SLOTS; i++) {
+      const oldSt = statusAt(baselineDay, gpvId, i);
+      const curSt = statusAt(day, gpvId, i);
+      if (!isOutageSide(oldSt) || oldSt === curSt) continue;
+      const nextSame =
+        i + 1 < SLOTS &&
+        statusAt(baselineDay, gpvId, i + 1) === oldSt &&
+        statusAt(day, gpvId, i + 1) !== oldSt;
+      const start = -90 + i * 7.5;
+      const end = start + (nextSame ? 7.7 : 7.5);
+      strokeArcBand(dc, cx, cy, rSep, start, end, sepW, dialBg);
+      strokeArcBand(dc, cx, cy, rLine, start, end, lineW, colorOf(oldSt));
+    }
+  }
 }
 
-function drawRing(dc, cx, cy, rOut, rIn, offset, day, gpvId, label, textSize, dark) {
+function drawRing(dc, cx, cy, rDial, rOut, rIn, offset, day, baselineDay, gpvId, label, textSize, dark) {
   for (let k = 0; k < 24; k++) {
     const start = -90 + k * 15;
     const end = start + 15 + (k < 23 ? 0.25 : 0);
@@ -1284,15 +1368,36 @@ function drawRing(dc, cx, cy, rOut, rIn, offset, day, gpvId, label, textSize, da
   dc.setFillColor(new Color(innerBg));
   dc.fillEllipse(new Rect(cx - rIn, cy - rIn, rIn * 2, rIn * 2));
 
+  if (baselineDay && day && gpvId >= 0) {
+    const lineW = Math.max(2, rDial * 0.026);
+    const sepW = Math.max(1, rDial * 0.005);
+    const rLine = rOut - lineW / 2;
+    const rSep = rOut - lineW - sepW / 2;
+    for (let k = 0; k < 24; k++) {
+      const slot = offset + k;
+      const oldSt = statusAt(baselineDay, gpvId, slot);
+      const curSt = statusAt(day, gpvId, slot);
+      if (!isOutageSide(oldSt) || oldSt === curSt) continue;
+      const nextSame =
+        k + 1 < 24 &&
+        statusAt(baselineDay, gpvId, slot + 1) === oldSt &&
+        statusAt(day, gpvId, slot + 1) !== oldSt;
+      const start = -90 + k * 15;
+      const end = start + (nextSame ? 15.2 : 15);
+      strokeArcBand(dc, cx, cy, rSep, start, end, sepW, innerBg);
+      strokeArcBand(dc, cx, cy, rLine, start, end, lineW, colorOf(oldSt));
+    }
+  }
+
   const rMid = (rOut + rIn) / 2;
   const textColor = dark ? COLORS.TEXT_DARK : COLORS.TEXT_LIGHT;
   drawHaloText(dc, label, cx, cy - rMid, textSize, true, textColor, innerBg);
 }
 
-function drawRings12(dc, cx, cy, r, day, gpvId, dark) {
+function drawRings12(dc, cx, cy, r, day, baselineDay, gpvId, dark) {
   const textSize = r * 0.072;
-  drawRing(dc, cx, cy, r * 0.74, r * 0.52, 24, day, gpvId, '12:00–24:00', textSize, dark);
-  drawRing(dc, cx, cy, r * 0.49, r * 0.27, 0, day, gpvId, '00:00–12:00', textSize, dark);
+  drawRing(dc, cx, cy, r, r * 0.74, r * 0.52, 24, day, baselineDay, gpvId, '12:00–24:00', textSize, dark);
+  drawRing(dc, cx, cy, r, r * 0.49, r * 0.27, 0, day, baselineDay, gpvId, '00:00–12:00', textSize, dark);
 }
 
 function drawScale(dc, cx, cy, r, mode12, dark) {
@@ -1342,42 +1447,63 @@ function drawHand(dc, cx, cy, r, angleDeg, dark) {
   const px = -dy;
   const py = dx;
 
-  const tipLen = r * 0.68;
-  const tail = r * 0.10;
-  const half = r * 0.03;
+  const tipLen = r * 0.72;
+  const splitLen = r * 0.46;
+  const tail = r * 0.11;
+  const half = r * 0.028;
+  const splitHalf = r * 0.017;
 
-  const path = new Path();
-  path.move(new Point(cx + dx * tipLen, cy + dy * tipLen));
-  path.addLine(new Point(cx + px * half, cy + py * half));
-  path.addLine(new Point(cx - dx * tail, cy - dy * tail));
-  path.addLine(new Point(cx - px * half, cy - py * half));
-  path.closeSubpath();
+  const fullPath = new Path();
+  fullPath.move(new Point(cx + dx * tipLen, cy + dy * tipLen));
+  fullPath.addLine(new Point(cx + dx * splitLen + px * splitHalf, cy + dy * splitLen + py * splitHalf));
+  fullPath.addLine(new Point(cx + px * half, cy + py * half));
+  fullPath.addLine(new Point(cx - dx * tail, cy - dy * tail));
+  fullPath.addLine(new Point(cx - px * half, cy - py * half));
+  fullPath.addLine(new Point(cx + dx * splitLen - px * splitHalf, cy + dy * splitLen - py * splitHalf));
+  fullPath.closeSubpath();
 
-  const fillColor = new Color(dark ? COLORS.HAND_DARK : COLORS.HAND_LIGHT);
-  const edgeColor = new Color(dark ? COLORS.DIAL_BG_DARK : COLORS.DIAL_BG_LIGHT);
+  const tipPath = new Path();
+  tipPath.move(new Point(cx + dx * tipLen, cy + dy * tipLen));
+  tipPath.addLine(new Point(cx + dx * splitLen + px * splitHalf, cy + dy * splitLen + py * splitHalf));
+  tipPath.addLine(new Point(cx + dx * splitLen - px * splitHalf, cy + dy * splitLen - py * splitHalf));
+  tipPath.closeSubpath();
 
-  dc.setFillColor(fillColor);
-  dc.addPath(path);
-  dc.fillPath();
+  const haloColor = new Color(dark ? COLORS.HAND_HALO_DARK : COLORS.HAND_HALO_LIGHT);
+  const bodyColor = new Color(dark ? COLORS.HAND_DARK : COLORS.HAND_LIGHT);
+  const tipColor = new Color(dark ? COLORS.HAND_TIP_DARK : COLORS.HAND_TIP_LIGHT);
+  const haloWidth = r * (dark ? 0.028 : 0.024);
 
-  dc.setStrokeColor(edgeColor);
-  dc.setLineWidth(r * 0.012);
-  dc.addPath(path);
+  dc.setStrokeColor(haloColor);
+  dc.setLineWidth(haloWidth);
+  dc.addPath(fullPath);
   dc.strokePath();
 
-  const hubR = r * 0.045;
+  dc.setFillColor(bodyColor);
+  dc.addPath(fullPath);
+  dc.fillPath();
+
+  dc.setFillColor(tipColor);
+  dc.addPath(tipPath);
+  dc.fillPath();
+
+  const hubR = r * 0.044;
   const hubRect = new Rect(cx - hubR, cy - hubR, hubR * 2, hubR * 2);
-  dc.setFillColor(fillColor);
-  dc.fillEllipse(hubRect);
-  dc.setStrokeColor(edgeColor);
-  dc.setLineWidth(r * 0.012);
+  dc.setStrokeColor(haloColor);
+  dc.setLineWidth(haloWidth);
   dc.strokeEllipse(hubRect);
+  dc.setFillColor(bodyColor);
+  dc.fillEllipse(hubRect);
+
+  const dotR = r * 0.017;
+  dc.setFillColor(tipColor);
+  dc.fillEllipse(new Rect(cx - dotR, cy - dotR, dotR * 2, dotR * 2));
 }
 
 // Рисует циферблат size x size в Scriptable DrawContext и возвращает Image
 function renderDialImage(opts) {
   const size = opts.size || 600;
   const day = opts.day || null;
+  const baselineDay = opts.baselineDay || null;
   const gpvId = opts.gpvId !== undefined ? opts.gpvId : -1;
   const nowMs = opts.nowMs || Date.now();
   const badges = opts.badges || [];
@@ -1404,9 +1530,9 @@ function renderDialImage(opts) {
 
   // Сектора и шкала
   if (mode12) {
-    drawRings12(dc, cx, cy, r, day, gpvId, dark);
+    drawRings12(dc, cx, cy, r, day, baselineDay, gpvId, dark);
   } else {
-    drawPie24(dc, cx, cy, r, day, gpvId, dark);
+    drawPie24(dc, cx, cy, r, day, baselineDay, gpvId, dark);
   }
   drawScale(dc, cx, cy, r, mode12, dark);
 
@@ -1598,6 +1724,7 @@ const { COLORS, PowerStatus } = require('./constants');
 const {
   currentDay,
   slotAt,
+  isHardOutage,
   isOutageSide,
   slotSegment,
   daySegments,
@@ -1611,6 +1738,7 @@ const {
   kyivTime,
 } = require('./logic');
 const {
+  loadBaselineDayFromState,
   getCurrentEmergency,
   getNextEmergencyBoundaryMs,
   isDarkAppearance,
@@ -1648,13 +1776,15 @@ function buildAccessoryInline(profile, day, nowMs, emergency) {
   } else {
     const seg = slotSegment(day, profile.gpvId, slotAt(nowMs));
     const icon =
-      seg.status === PowerStatus.OUTAGE
+      seg.status === PowerStatus.EXTRA_OUTAGE
         ? '🔴'
-        : seg.status === PowerStatus.POSSIBLE
-          ? '🟡'
-          : seg.status === PowerStatus.POSSIBLE_ON
-            ? '⚪'
-            : '🟢';
+        : seg.status === PowerStatus.OUTAGE
+          ? '🩷'
+          : seg.status === PowerStatus.POSSIBLE
+            ? '🟡'
+            : seg.status === PowerStatus.POSSIBLE_ON
+              ? '⚪'
+              : '🟢';
     text = `${icon} ${statusTitleRu(seg.status)} до ${seg.endText}`;
   }
   w.addText(text);
@@ -1676,7 +1806,7 @@ function buildAccessoryCircular(profile, day, nowMs, emergency) {
   } else if (day && profile.gpvId >= 0) {
     const seg = slotSegment(day, profile.gpvId, slotAt(nowMs));
     top =
-      seg.status === PowerStatus.OUTAGE
+      isHardOutage(seg.status)
         ? 'НЕТ'
         : seg.status === PowerStatus.POSSIBLE
           ? 'ВОЗМ'
@@ -1744,6 +1874,7 @@ function buildWidget(state, profile, days, nowMs, opts) {
   const family = (opts && opts.family) || config.widgetFamily || 'small';
   const pinnedByParam = Boolean(opts && opts.pinnedByParam);
   const day = currentDay(days, nowMs);
+  const baselineDay = loadBaselineDayFromState(state, nowMs);
   const emergency = getCurrentEmergency(state, nowMs, profile.houseId);
   const nextEmBoundary = getNextEmergencyBoundaryMs(state, nowMs, profile.houseId);
   const refreshAfterDate = new Date(
@@ -1786,6 +1917,7 @@ function buildWidget(state, profile, days, nowMs, opts) {
     const dialImg = renderDialImage({
       size: 540,
       day,
+      baselineDay,
       gpvId: profile.gpvId,
       nowMs,
       badges,
@@ -1811,6 +1943,7 @@ function buildWidget(state, profile, days, nowMs, opts) {
     const dialImg = renderDialImage({
       size: 500,
       day,
+      baselineDay,
       gpvId: profile.gpvId,
       nowMs,
       badges,
@@ -1945,6 +2078,7 @@ function buildWidget(state, profile, days, nowMs, opts) {
   const dialImg = renderDialImage({
     size: 760,
     day,
+    baselineDay,
     gpvId: profile.gpvId,
     nowMs,
     badges,
@@ -1983,7 +2117,11 @@ const {
   kyivTime,
   statusAt,
 } = require('./logic');
-const { getCurrentEmergency, isDarkAppearance } = require('./storage');
+const {
+  loadBaselineDayFromState,
+  getCurrentEmergency,
+  isDarkAppearance,
+} = require('./storage');
 
 function escapeHtml(s) {
   return String(s || '')
@@ -1996,6 +2134,7 @@ function escapeHtml(s) {
 function buildInteractiveDialHtml(state, profile, days, nowMs) {
   const dark = isDarkAppearance(profile.theme);
   const day = currentDay(days, nowMs);
+  const baselineDay = loadBaselineDayFromState(state, nowMs);
   const emergency = getCurrentEmergency(state, nowMs, profile.houseId);
   const badges = badgesFor(day, nowMs, profile);
   const warning = warningText(
@@ -2008,8 +2147,10 @@ function buildInteractiveDialHtml(state, profile, days, nowMs) {
   const updated = updatedText(state.fetchedAt);
   const segments = daySegments(day, profile.gpvId);
   const slots = [];
+  const baselineSlots = [];
   for (let i = 0; i < 48; i++) {
     slots.push(day && profile.gpvId >= 0 ? statusAt(day, profile.gpvId, i) : -1);
+    baselineSlots.push(baselineDay && profile.gpvId >= 0 ? statusAt(baselineDay, profile.gpvId, i) : -1);
   }
   const kp = kyivParts(nowMs);
   const dayMinutes = kp.hour * 60 + kp.minute + kp.second / 60;
@@ -2021,6 +2162,7 @@ function buildInteractiveDialHtml(state, profile, days, nowMs) {
     gpvId: profile.gpvId,
     gpvName: profile.gpvName || 'ГПВ',
     slots,
+    baselineSlots,
     dayMinutes,
     badges,
     warning,
@@ -2037,13 +2179,15 @@ function buildInteractiveDialHtml(state, profile, days, nowMs) {
       ? segments
           .map((seg) => {
             const dotColor =
-              seg.status === PowerStatus.OUTAGE
-                ? COLORS.OUTAGE
-                : seg.status === PowerStatus.POSSIBLE
-                  ? COLORS.POSSIBLE
-                  : seg.status === PowerStatus.POSSIBLE_ON
-                    ? COLORS.POSSIBLE_ON
-                    : COLORS.POWER_ON;
+              seg.status === PowerStatus.EXTRA_OUTAGE
+                ? COLORS.EXTRA_OUTAGE
+                : seg.status === PowerStatus.OUTAGE
+                  ? COLORS.OUTAGE
+                  : seg.status === PowerStatus.POSSIBLE
+                    ? COLORS.POSSIBLE
+                    : seg.status === PowerStatus.POSSIBLE_ON
+                      ? COLORS.POSSIBLE_ON
+                      : COLORS.POWER_ON;
             return `<div class="seg-row" data-slot="${seg.first}">
               <span class="dot" style="background:${dotColor}"></span>
               <span class="seg-time">${escapeHtml(seg.startText)} – ${escapeHtml(seg.endText)}</span>
@@ -2100,6 +2244,17 @@ function buildInteractiveDialHtml(state, profile, days, nowMs) {
   .seg-time { font-size: 15px; font-weight: 600; min-width: 112px; font-variant-numeric: tabular-nums; }
   .seg-status { font-size: 14px; color: ${subCol}; }
   .empty { padding: 16px; font-size: 14px; color: ${subCol}; text-align: center; }
+  .legend-wrap { display: flex; justify-content: flex-end; margin: 0 0 12px; }
+  .legend-card {
+    background: ${cardBg}; border: 1px solid ${borderCol}; border-radius: 10px;
+    padding: 7px 10px; display: flex; flex-direction: column; gap: 4px;
+  }
+  .legend-row { display: flex; align-items: center; gap: 7px; font-size: 12px; color: ${textCol}; }
+  .swatch { width: 11px; height: 11px; border-radius: 3px; flex-shrink: 0; }
+  .swatch-rim {
+    width: 11px; height: 11px; border-radius: 3px; flex-shrink: 0;
+    background: linear-gradient(to bottom, ${COLORS.OUTAGE} 0 36%, ${COLORS.POWER_ON} 36% 100%);
+  }
 </style>
 </head>
 <body>
@@ -2109,6 +2264,16 @@ function buildInteractiveDialHtml(state, profile, days, nowMs) {
   </div>
   <div class="hint">Нажмите на любую зону циферблата, чтобы увидеть интервал и статус.</div>
   <div class="dial-wrap"><canvas id="dial"></canvas></div>
+  <div class="legend-wrap">
+    <div class="legend-card">
+      <div class="legend-row"><span class="swatch" style="background:${COLORS.POWER_ON}"></span>Свет есть</div>
+      <div class="legend-row"><span class="swatch" style="background:${COLORS.POSSIBLE_ON}"></span>Возможно со светом</div>
+      <div class="legend-row"><span class="swatch" style="background:${COLORS.POSSIBLE}"></span>Возможно без света</div>
+      <div class="legend-row"><span class="swatch" style="background:${COLORS.OUTAGE}"></span>Прогнозируемое отключение</div>
+      <div class="legend-row"><span class="swatch" style="background:${COLORS.EXTRA_OUTAGE}"></span>Дополнительное отключение</div>
+      <div class="legend-row"><span class="swatch-rim"></span>Было в начале суток</div>
+    </div>
+  </div>
   <div id="sel" class="selected-box">
     <span id="selDot" class="dot" style="background:${subCol}"></span>
     <div>
@@ -2125,6 +2290,7 @@ const ctx = canvas.getContext('2d');
 let activeRange = null;
 
 function colorOf(st) {
+  if (st === D.status.EXTRA_OUTAGE) return D.colors.EXTRA_OUTAGE;
   if (st === D.status.OUTAGE) return D.colors.OUTAGE;
   if (st === D.status.POSSIBLE) return D.colors.POSSIBLE;
   if (st === D.status.POSSIBLE_ON) return D.colors.POSSIBLE_ON;
@@ -2132,8 +2298,17 @@ function colorOf(st) {
   return D.dark ? D.colors.UNKNOWN_DARK : D.colors.UNKNOWN_LIGHT;
 }
 
+function isOutageSide(st) {
+  return st === D.status.POSSIBLE || st === D.status.OUTAGE || st === D.status.EXTRA_OUTAGE;
+}
+
+function isHardOutage(st) {
+  return st === D.status.OUTAGE || st === D.status.EXTRA_OUTAGE;
+}
+
 function statusRu(st) {
-  if (st === D.status.OUTAGE) return 'точно без света';
+  if (st === D.status.EXTRA_OUTAGE) return 'дополнительное отключение';
+  if (st === D.status.OUTAGE) return 'прогнозируемое отключение';
   if (st === D.status.POSSIBLE) return 'возможно без света';
   if (st === D.status.POSSIBLE_ON) return 'возможно со светом';
   return 'свет есть';
@@ -2246,6 +2421,32 @@ function render() {
       ctx.arc(cx, cy, rg.rIn, 0, Math.PI * 2);
       ctx.fillStyle = dialBg;
       ctx.fill();
+      if (D.baselineSlots) {
+        const lineW = Math.max(2, r * 0.026);
+        const sepW = Math.max(1, r * 0.005);
+        const rLine = rg.rOut - lineW / 2;
+        const rSep = rg.rOut - lineW - sepW / 2;
+        ctx.lineCap = 'butt';
+        for (let k = 0; k < 24; k++) {
+          const slot = rg.off + k;
+          const oldSt = D.baselineSlots[slot];
+          const curSt = D.slots[slot];
+          if (oldSt < 0 || !isOutageSide(oldSt) || oldSt === curSt) continue;
+          const nextSame = k + 1 < 24 && D.baselineSlots[slot + 1] === oldSt && D.slots[slot + 1] !== oldSt;
+          const a1 = (-90 + k * 15) * Math.PI / 180;
+          const a2 = (-90 + (k + 1) * 15 + (nextSame ? 0.2 : 0)) * Math.PI / 180;
+          ctx.beginPath();
+          ctx.arc(cx, cy, rSep, a1, a2);
+          ctx.lineWidth = sepW;
+          ctx.strokeStyle = dialBg;
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(cx, cy, rLine, a1, a2);
+          ctx.lineWidth = lineW;
+          ctx.strokeStyle = colorOf(oldSt);
+          ctx.stroke();
+        }
+      }
       drawArcText(rg.label, cx, cy, (rg.rOut + rg.rIn) / 2, r * 0.085);
     }
   } else {
@@ -2262,6 +2463,31 @@ function render() {
       if (activeRange && i >= activeRange.first && i <= activeRange.last) {
         ctx.fillStyle = 'rgba(255,255,255,0.28)';
         ctx.fill();
+      }
+    }
+    if (D.baselineSlots) {
+      const lineW = Math.max(2.5, r * 0.032);
+      const sepW = Math.max(1, r * 0.006);
+      const rLine = rPie - lineW / 2;
+      const rSep = rPie - lineW - sepW / 2;
+      ctx.lineCap = 'butt';
+      for (let i = 0; i < 48; i++) {
+        const oldSt = D.baselineSlots[i];
+        const curSt = D.slots[i];
+        if (oldSt < 0 || !isOutageSide(oldSt) || oldSt === curSt) continue;
+        const nextSame = i + 1 < 48 && D.baselineSlots[i + 1] === oldSt && D.slots[i + 1] !== oldSt;
+        const a1 = (-90 + i * 7.5) * Math.PI / 180;
+        const a2 = (-90 + (i + 1) * 7.5 + (nextSame ? 0.2 : 0)) * Math.PI / 180;
+        ctx.beginPath();
+        ctx.arc(cx, cy, rSep, a1, a2);
+        ctx.lineWidth = sepW;
+        ctx.strokeStyle = dialBg;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(cx, cy, rLine, a1, a2);
+        ctx.lineWidth = lineW;
+        ctx.strokeStyle = colorOf(oldSt);
+        ctx.stroke();
       }
     }
   }
@@ -2296,21 +2522,48 @@ function render() {
       ? (-90 + (D.dayMinutes % 720) / 720 * 360) * Math.PI / 180
       : (-90 + D.dayMinutes / 1440 * 360) * Math.PI / 180;
     const dx = Math.cos(angle), dy = Math.sin(angle), px = -dy, py = dx;
+    const tipLen = r * 0.72, splitLen = r * 0.46, tail = r * 0.11;
+    const half = r * 0.028, splitHalf = r * 0.017;
+    const haloCol = D.dark ? D.colors.HAND_HALO_DARK : D.colors.HAND_HALO_LIGHT;
+    const bodyCol = D.dark ? D.colors.HAND_DARK : D.colors.HAND_LIGHT;
+    const tipCol = D.dark ? D.colors.HAND_TIP_DARK : D.colors.HAND_TIP_LIGHT;
+    const haloW = r * (D.dark ? 0.028 : 0.024);
+
     ctx.beginPath();
-    ctx.moveTo(cx + dx * r * 0.68, cy + dy * r * 0.68);
-    ctx.lineTo(cx + px * r * 0.03, cy + py * r * 0.03);
-    ctx.lineTo(cx - dx * r * 0.10, cy - dy * r * 0.10);
-    ctx.lineTo(cx - px * r * 0.03, cy - py * r * 0.03);
+    ctx.moveTo(cx + dx * tipLen, cy + dy * tipLen);
+    ctx.lineTo(cx + dx * splitLen + px * splitHalf, cy + dy * splitLen + py * splitHalf);
+    ctx.lineTo(cx + px * half, cy + py * half);
+    ctx.lineTo(cx - dx * tail, cy - dy * tail);
+    ctx.lineTo(cx - px * half, cy - py * half);
+    ctx.lineTo(cx + dx * splitLen - px * splitHalf, cy + dy * splitLen - py * splitHalf);
     ctx.closePath();
-    ctx.fillStyle = D.dark ? D.colors.HAND_DARK : D.colors.HAND_LIGHT;
-    ctx.fill();
-    ctx.lineWidth = r * 0.012;
-    ctx.strokeStyle = dialBg;
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = haloW;
+    ctx.strokeStyle = haloCol;
     ctx.stroke();
+    ctx.fillStyle = bodyCol;
+    ctx.fill();
+
     ctx.beginPath();
-    ctx.arc(cx, cy, r * 0.045, 0, Math.PI * 2);
+    ctx.moveTo(cx + dx * tipLen, cy + dy * tipLen);
+    ctx.lineTo(cx + dx * splitLen + px * splitHalf, cy + dy * splitLen + py * splitHalf);
+    ctx.lineTo(cx + dx * splitLen - px * splitHalf, cy + dy * splitLen - py * splitHalf);
+    ctx.closePath();
+    ctx.fillStyle = tipCol;
     ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.044, 0, Math.PI * 2);
+    ctx.lineWidth = haloW;
+    ctx.strokeStyle = haloCol;
     ctx.stroke();
+    ctx.fillStyle = bodyCol;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.017, 0, Math.PI * 2);
+    ctx.fillStyle = tipCol;
+    ctx.fill();
   }
 
   // Плашка инфо
@@ -2405,10 +2658,26 @@ function selectSlot(slot) {
   activeRange = { first, last };
   const shortDur = formatDurationRu(last - first + 1);
   let sub = D.gpvName + ': ' + statusRu(st) + ' (' + shortDur + ')';
-  if (st === D.status.POSSIBLE || st === D.status.POSSIBLE_ON || st === D.status.POWER_ON) {
+  if (isHardOutage(st)) {
+    let hardFirst = first, hardLast = last;
+    while (hardFirst > 0 && isHardOutage(D.slots[hardFirst - 1])) hardFirst--;
+    while (hardLast < 47 && isHardOutage(D.slots[hardLast + 1])) hardLast++;
+    let fullFirst = hardFirst, fullLast = hardLast;
+    while (fullFirst > 0 && isOutageSide(D.slots[fullFirst - 1])) fullFirst--;
+    while (fullLast < 47 && isOutageSide(D.slots[fullLast + 1])) fullLast++;
+    if (hardFirst !== first || hardLast !== last) {
+      const hardDur = formatDurationRu(hardLast - hardFirst + 1);
+      const hardLabel = st === D.status.EXTRA_OUTAGE ? 'С прогнозируемым' : 'С дополнительным';
+      sub += ' · ' + hardLabel + ': с ' + slotTime(hardFirst) + ' по ' + slotTime(hardLast + 1) + ' (' + hardDur + ')';
+    }
+    if (fullFirst !== hardFirst || fullLast !== hardLast) {
+      const fullDur = formatDurationRu(fullLast - fullFirst + 1);
+      sub += ' · Всего возможно без света: с ' + slotTime(fullFirst) + ' по ' + slotTime(fullLast + 1) + ' (' + fullDur + ')';
+    }
+  } else if (st === D.status.POSSIBLE || st === D.status.POSSIBLE_ON || st === D.status.POWER_ON) {
     const sameSide = (v) =>
       st === D.status.POSSIBLE
-        ? (v === D.status.POSSIBLE || v === D.status.OUTAGE)
+        ? isOutageSide(v)
         : (v === D.status.POWER_ON || v === D.status.POSSIBLE_ON);
     let fullFirst = first, fullLast = last;
     while (fullFirst > 0 && sameSide(D.slots[fullFirst - 1])) fullFirst--;
@@ -2505,6 +2774,7 @@ const {
   upsertProfile,
   deleteProfile,
   loadDaysFromState,
+  loadBaselineDayFromState,
   getCurrentEmergency,
   isDarkAppearance,
 } = require('./storage');
@@ -3082,6 +3352,7 @@ async function runApp(state, initialProfileId) {
     const dialImg = renderDialImage({
       size: 680,
       day,
+      baselineDay: loadBaselineDayFromState(state, nowMs),
       gpvId: profile.gpvId,
       nowMs,
       badges,
@@ -3141,13 +3412,15 @@ async function runApp(state, initialProfileId) {
     } else if (day && profile.gpvId >= 0) {
       const seg = slotSegment(day, profile.gpvId, slotAt(nowMs));
       const dot =
-        seg.status === PowerStatus.OUTAGE
+        seg.status === PowerStatus.EXTRA_OUTAGE
           ? '🔴'
-          : seg.status === PowerStatus.POSSIBLE
-            ? '🟡'
-            : seg.status === PowerStatus.POSSIBLE_ON
-              ? '⚪'
-              : '🟢';
+          : seg.status === PowerStatus.OUTAGE
+            ? '🩷'
+            : seg.status === PowerStatus.POSSIBLE
+              ? '🟡'
+              : seg.status === PowerStatus.POSSIBLE_ON
+                ? '⚪'
+                : '🟢';
       stTitle = `${dot} Сейчас: ${statusTitleRu(seg.status)} (${seg.startText} – ${seg.endText})`;
     } else if (profile.gpvId < 0) {
       stTitle = 'Выберите адрес в настройках';

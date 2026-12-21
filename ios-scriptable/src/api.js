@@ -9,8 +9,10 @@ const {
   UPDATE_RAW_URL,
 } = require('./constants');
 const {
+  kyivDateKey,
   kyivRangeSeconds,
   parseDays,
+  currentDay,
   parseNamed,
   parseAddressQueues,
   parseEmergencyItems,
@@ -196,6 +198,17 @@ async function refreshSchedule(state, opts) {
       const prevFetchedAt = state.fetchedAt || 0;
       const oldDays = prevFetchedAt > 0 ? loadDaysFromState(state) : [];
       const changed = hasScheduleChanged(oldDays, newDays, prevFetchedAt, nowMs, profile);
+
+      // Фиксируем базовый снимок суток: первое официальное расписание уже после 00:00 наступивших суток
+      const todayKey = kyivDateKey(nowMs);
+      if (state.baselineDate !== todayKey && currentDay(newDays, nowMs)) {
+        const prevFetchedToday = prevFetchedAt > 0 && kyivDateKey(prevFetchedAt) === todayKey;
+        state.baselineScheduleJson =
+          prevFetchedToday && state.scheduleJson && currentDay(oldDays, nowMs)
+            ? state.scheduleJson
+            : json;
+        state.baselineDate = todayKey;
+      }
 
       state.scheduleJson = json;
       state.fetchedAt = nowMs;

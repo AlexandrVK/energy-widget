@@ -6,6 +6,10 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -24,6 +28,7 @@ import kotlin.math.sqrt
 // Полноэкранный циферблат: тап по зоне графика показывает отрезок статуса, тап по полосатой зоне аварии — данные аварии
 class DialView(ctx: Context) : View(ctx) {
     var day: Day? = null
+    var baselineDay: Day? = null
     var mode12 = false
     var dark = false
     var gpvId = -1
@@ -48,7 +53,8 @@ class DialView(ctx: Context) : View(ctx) {
             mode12 = mode12,
             dark = dark,
             showHand = showHand,
-            banner = banner
+            banner = banner,
+            baselineDay = baselineDay
         )
     }
 
@@ -116,6 +122,7 @@ class MainActivity : Activity() {
     private lateinit var dial: DialView
     private lateinit var hint: TextView
     private lateinit var profileBar: LinearLayout
+    private lateinit var legendCard: LinearLayout
     private lateinit var forecastBtn: Button
     private var appliedDark = false
     private var showingForecast = false
@@ -164,6 +171,23 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
 
+        legendCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        }
+        val legendWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(dp(12), dp(0), dp(12), dp(6))
+            addView(
+                legendCard,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(
             profileScroll,
@@ -171,6 +195,10 @@ class MainActivity : Activity() {
         )
         root.addView(hint)
         root.addView(dial, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(
+            legendWrap,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
         root.addView(row)
         setContentView(root)
     }
@@ -270,6 +298,102 @@ class MainActivity : Activity() {
         )
     }
 
+    private enum class SwatchKind { SOLID, EMERGENCY, CHANGED_RIM }
+
+    private inner class LegendSwatchView(
+        ctx: Context,
+        private val kind: SwatchKind,
+        private val color: Int = 0
+    ) : View(ctx) {
+        private val rPx = dp(3).toFloat()
+        private val rect = RectF()
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val border = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+
+        override fun onDraw(c: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            rect.set(0.5f, 0.5f, w - 0.5f, h - 0.5f)
+            when (kind) {
+                SwatchKind.SOLID -> {
+                    paint.shader = null
+                    paint.style = Paint.Style.FILL
+                    paint.color = color
+                    c.drawRoundRect(rect, rPx, rPx, paint)
+                }
+                SwatchKind.EMERGENCY -> {
+                    val stripe = (w * 0.45f).coerceAtLeast(4f)
+                    paint.style = Paint.Style.FILL
+                    paint.shader = LinearGradient(
+                        0f, 0f, stripe, stripe,
+                        intArrayOf(0xFFD32F2F.toInt(), 0xFFD32F2F.toInt(), 0xFFFFC107.toInt(), 0xFFFFC107.toInt()),
+                        floatArrayOf(0f, 0.5f, 0.5f, 1f),
+                        Shader.TileMode.REPEAT
+                    )
+                    c.drawRoundRect(rect, rPx, rPx, paint)
+                    border.strokeWidth = dp(1).coerceAtLeast(1).toFloat()
+                    border.color = 0xFF8E0000.toInt()
+                    c.drawRoundRect(rect, rPx, rPx, border)
+                }
+                SwatchKind.CHANGED_RIM -> {
+                    paint.shader = null
+                    paint.style = Paint.Style.FILL
+                    paint.color = colorOf(PowerStatus.POWER_ON)
+                    c.drawRoundRect(rect, rPx, rPx, paint)
+                    val bandH = (h * 0.34f).coerceAtLeast(3f)
+                    paint.color = colorOf(PowerStatus.OUTAGE)
+                    c.drawRect(0.5f, 0.5f, w - 0.5f, bandH, paint)
+                }
+            }
+        }
+    }
+
+    private fun renderLegend(dark: Boolean) {
+        legendCard.removeAllViews()
+        legendCard.background = GradientDrawable().apply {
+            cornerRadius = dp(10).toFloat()
+            if (dark) {
+                setColor(0xFF222222.toInt())
+                setStroke(dp(1).coerceAtLeast(1), 0xFF3E3E3E.toInt())
+            } else {
+                setColor(0xFFF5F5F5.toInt())
+                setStroke(dp(1).coerceAtLeast(1), 0xFFDCDCDC.toInt())
+            }
+        }
+        val textColor = if (dark) 0xFFDDDDDD.toInt() else 0xFF333333.toInt()
+        val items = listOf(
+            Triple(SwatchKind.SOLID, colorOf(PowerStatus.POWER_ON), "Свет есть"),
+            Triple(SwatchKind.SOLID, colorOf(PowerStatus.POSSIBLE_ON), "Возможно со светом"),
+            Triple(SwatchKind.SOLID, colorOf(PowerStatus.POSSIBLE), "Возможно без света"),
+            Triple(SwatchKind.SOLID, colorOf(PowerStatus.OUTAGE), "Прогнозируемое отключение"),
+            Triple(SwatchKind.SOLID, colorOf(PowerStatus.EXTRA_OUTAGE), "Дополнительное отключение"),
+            Triple(SwatchKind.EMERGENCY, 0, "Авария"),
+            Triple(SwatchKind.CHANGED_RIM, 0, "Было в начале суток")
+        )
+        val swatchSize = dp(11)
+        val gap = dp(6)
+        val rowPad = dp(1)
+        items.forEach { (kind, color, label) ->
+            val rowView = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, rowPad, 0, rowPad)
+            }
+            val swatch = LegendSwatchView(this, kind, color)
+            rowView.addView(
+                swatch,
+                LinearLayout.LayoutParams(swatchSize, swatchSize).apply { setMargins(0, 0, gap, 0) }
+            )
+            val tv = TextView(this).apply {
+                text = label
+                textSize = 11.5f
+                setTextColor(textColor)
+            }
+            rowView.addView(tv)
+            legendCard.addView(rowView)
+        }
+    }
+
     private fun switchProfile(selected: AddressProfile) {
         val chosen = setActiveProfile(this, selected.id)
         schedule(this)
@@ -301,6 +425,7 @@ class MainActivity : Activity() {
         val p = activeProfile(this)
         val dark = isDarkTheme(this, p.theme)
         renderProfileBar(profiles, p, dark)
+        renderLegend(dark)
 
         val now = System.currentTimeMillis()
         val days = loadDays(this)
@@ -315,6 +440,7 @@ class MainActivity : Activity() {
         val warn = warningText(this)
         if (showingForecast && tomorrow != null) {
             dial.day = tomorrow
+            dial.baselineDay = null
             dial.gpvId = p.gpvId
             dial.badges = emptyList()
             dial.warning = null
@@ -331,6 +457,7 @@ class MainActivity : Activity() {
             }
         } else {
             dial.day = today
+            dial.baselineDay = today?.let { loadBaselineDay(this, it.date) }
             dial.gpvId = p.gpvId
             dial.badges = badgesFor(today, now, p)
             dial.warning = warn
@@ -403,7 +530,39 @@ class MainActivity : Activity() {
                     shortLine
                 }
             }
-            PowerStatus.OUTAGE -> "$groupTitle: точно без света ($shortDuration)"
+            PowerStatus.OUTAGE, PowerStatus.EXTRA_OUTAGE -> {
+                var hardFirst = first
+                var hardLast = last
+                while (hardFirst > 0 && day.statusAt(p.gpvId, hardFirst - 1).isHardOutage()) hardFirst--
+                while (hardLast < SLOTS - 1 && day.statusAt(p.gpvId, hardLast + 1).isHardOutage()) hardLast++
+
+                var fullFirst = hardFirst
+                var fullLast = hardLast
+                while (fullFirst > 0 && day.statusAt(p.gpvId, fullFirst - 1).isOutageSide()) fullFirst--
+                while (fullLast < SLOTS - 1 && day.statusAt(p.gpvId, fullLast + 1).isOutageSide()) fullLast++
+
+                val lines = mutableListOf(
+                    if (status == PowerStatus.EXTRA_OUTAGE) {
+                        "$groupTitle: дополнительное отключение ($shortDuration)"
+                    } else {
+                        "$groupTitle: прогнозируемое отключение ($shortDuration)"
+                    }
+                )
+                if (hardFirst != first || hardLast != last) {
+                    val hardDuration = slotDuration(hardFirst, hardLast)
+                    val hardLabel = if (status == PowerStatus.EXTRA_OUTAGE) {
+                        "С прогнозируемым отключением"
+                    } else {
+                        "С дополнительным отключением"
+                    }
+                    lines.add("$hardLabel: с ${slotTime(hardFirst)} по ${slotTime(hardLast + 1)} ($hardDuration)")
+                }
+                if (fullFirst != hardFirst || fullLast != hardLast) {
+                    val fullDuration = slotDuration(fullFirst, fullLast)
+                    lines.add("Всего возможно без света: с ${slotTime(fullFirst)} по ${slotTime(fullLast + 1)} ($fullDuration)")
+                }
+                lines.joinToString("\n\n")
+            }
             PowerStatus.POSSIBLE -> {
                 var fullFirst = first
                 var fullLast = last

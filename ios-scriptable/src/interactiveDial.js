@@ -13,7 +13,11 @@ const {
   kyivTime,
   statusAt,
 } = require('./logic');
-const { getCurrentEmergency, isDarkAppearance } = require('./storage');
+const {
+  loadBaselineDayFromState,
+  getCurrentEmergency,
+  isDarkAppearance,
+} = require('./storage');
 
 function escapeHtml(s) {
   return String(s || '')
@@ -26,6 +30,7 @@ function escapeHtml(s) {
 function buildInteractiveDialHtml(state, profile, days, nowMs) {
   const dark = isDarkAppearance(profile.theme);
   const day = currentDay(days, nowMs);
+  const baselineDay = loadBaselineDayFromState(state, nowMs);
   const emergency = getCurrentEmergency(state, nowMs, profile.houseId);
   const badges = badgesFor(day, nowMs, profile);
   const warning = warningText(
@@ -38,8 +43,10 @@ function buildInteractiveDialHtml(state, profile, days, nowMs) {
   const updated = updatedText(state.fetchedAt);
   const segments = daySegments(day, profile.gpvId);
   const slots = [];
+  const baselineSlots = [];
   for (let i = 0; i < 48; i++) {
     slots.push(day && profile.gpvId >= 0 ? statusAt(day, profile.gpvId, i) : -1);
+    baselineSlots.push(baselineDay && profile.gpvId >= 0 ? statusAt(baselineDay, profile.gpvId, i) : -1);
   }
   const kp = kyivParts(nowMs);
   const dayMinutes = kp.hour * 60 + kp.minute + kp.second / 60;
@@ -51,6 +58,7 @@ function buildInteractiveDialHtml(state, profile, days, nowMs) {
     gpvId: profile.gpvId,
     gpvName: profile.gpvName || 'ГПВ',
     slots,
+    baselineSlots,
     dayMinutes,
     badges,
     warning,
@@ -67,13 +75,15 @@ function buildInteractiveDialHtml(state, profile, days, nowMs) {
       ? segments
           .map((seg) => {
             const dotColor =
-              seg.status === PowerStatus.OUTAGE
-                ? COLORS.OUTAGE
-                : seg.status === PowerStatus.POSSIBLE
-                  ? COLORS.POSSIBLE
-                  : seg.status === PowerStatus.POSSIBLE_ON
-                    ? COLORS.POSSIBLE_ON
-                    : COLORS.POWER_ON;
+              seg.status === PowerStatus.EXTRA_OUTAGE
+                ? COLORS.EXTRA_OUTAGE
+                : seg.status === PowerStatus.OUTAGE
+                  ? COLORS.OUTAGE
+                  : seg.status === PowerStatus.POSSIBLE
+                    ? COLORS.POSSIBLE
+                    : seg.status === PowerStatus.POSSIBLE_ON
+                      ? COLORS.POSSIBLE_ON
+                      : COLORS.POWER_ON;
             return `<div class="seg-row" data-slot="${seg.first}">
               <span class="dot" style="background:${dotColor}"></span>
               <span class="seg-time">${escapeHtml(seg.startText)} – ${escapeHtml(seg.endText)}</span>
@@ -130,6 +140,17 @@ function buildInteractiveDialHtml(state, profile, days, nowMs) {
   .seg-time { font-size: 15px; font-weight: 600; min-width: 112px; font-variant-numeric: tabular-nums; }
   .seg-status { font-size: 14px; color: ${subCol}; }
   .empty { padding: 16px; font-size: 14px; color: ${subCol}; text-align: center; }
+  .legend-wrap { display: flex; justify-content: flex-end; margin: 0 0 12px; }
+  .legend-card {
+    background: ${cardBg}; border: 1px solid ${borderCol}; border-radius: 10px;
+    padding: 7px 10px; display: flex; flex-direction: column; gap: 4px;
+  }
+  .legend-row { display: flex; align-items: center; gap: 7px; font-size: 12px; color: ${textCol}; }
+  .swatch { width: 11px; height: 11px; border-radius: 3px; flex-shrink: 0; }
+  .swatch-rim {
+    width: 11px; height: 11px; border-radius: 3px; flex-shrink: 0;
+    background: linear-gradient(to bottom, ${COLORS.OUTAGE} 0 36%, ${COLORS.POWER_ON} 36% 100%);
+  }
 </style>
 </head>
 <body>
@@ -139,6 +160,16 @@ function buildInteractiveDialHtml(state, profile, days, nowMs) {
   </div>
   <div class="hint">Нажмите на любую зону циферблата, чтобы увидеть интервал и статус.</div>
   <div class="dial-wrap"><canvas id="dial"></canvas></div>
+  <div class="legend-wrap">
+    <div class="legend-card">
+      <div class="legend-row"><span class="swatch" style="background:${COLORS.POWER_ON}"></span>Свет есть</div>
+      <div class="legend-row"><span class="swatch" style="background:${COLORS.POSSIBLE_ON}"></span>Возможно со светом</div>
+      <div class="legend-row"><span class="swatch" style="background:${COLORS.POSSIBLE}"></span>Возможно без света</div>
+      <div class="legend-row"><span class="swatch" style="background:${COLORS.OUTAGE}"></span>Прогнозируемое отключение</div>
+      <div class="legend-row"><span class="swatch" style="background:${COLORS.EXTRA_OUTAGE}"></span>Дополнительное отключение</div>
+      <div class="legend-row"><span class="swatch-rim"></span>Было в начале суток</div>
+    </div>
+  </div>
   <div id="sel" class="selected-box">
     <span id="selDot" class="dot" style="background:${subCol}"></span>
     <div>
@@ -155,6 +186,7 @@ const ctx = canvas.getContext('2d');
 let activeRange = null;
 
 function colorOf(st) {
+  if (st === D.status.EXTRA_OUTAGE) return D.colors.EXTRA_OUTAGE;
   if (st === D.status.OUTAGE) return D.colors.OUTAGE;
   if (st === D.status.POSSIBLE) return D.colors.POSSIBLE;
   if (st === D.status.POSSIBLE_ON) return D.colors.POSSIBLE_ON;
@@ -162,8 +194,17 @@ function colorOf(st) {
   return D.dark ? D.colors.UNKNOWN_DARK : D.colors.UNKNOWN_LIGHT;
 }
 
+function isOutageSide(st) {
+  return st === D.status.POSSIBLE || st === D.status.OUTAGE || st === D.status.EXTRA_OUTAGE;
+}
+
+function isHardOutage(st) {
+  return st === D.status.OUTAGE || st === D.status.EXTRA_OUTAGE;
+}
+
 function statusRu(st) {
-  if (st === D.status.OUTAGE) return 'точно без света';
+  if (st === D.status.EXTRA_OUTAGE) return 'дополнительное отключение';
+  if (st === D.status.OUTAGE) return 'прогнозируемое отключение';
   if (st === D.status.POSSIBLE) return 'возможно без света';
   if (st === D.status.POSSIBLE_ON) return 'возможно со светом';
   return 'свет есть';
@@ -276,6 +317,32 @@ function render() {
       ctx.arc(cx, cy, rg.rIn, 0, Math.PI * 2);
       ctx.fillStyle = dialBg;
       ctx.fill();
+      if (D.baselineSlots) {
+        const lineW = Math.max(2, r * 0.026);
+        const sepW = Math.max(1, r * 0.005);
+        const rLine = rg.rOut - lineW / 2;
+        const rSep = rg.rOut - lineW - sepW / 2;
+        ctx.lineCap = 'butt';
+        for (let k = 0; k < 24; k++) {
+          const slot = rg.off + k;
+          const oldSt = D.baselineSlots[slot];
+          const curSt = D.slots[slot];
+          if (oldSt < 0 || !isOutageSide(oldSt) || oldSt === curSt) continue;
+          const nextSame = k + 1 < 24 && D.baselineSlots[slot + 1] === oldSt && D.slots[slot + 1] !== oldSt;
+          const a1 = (-90 + k * 15) * Math.PI / 180;
+          const a2 = (-90 + (k + 1) * 15 + (nextSame ? 0.2 : 0)) * Math.PI / 180;
+          ctx.beginPath();
+          ctx.arc(cx, cy, rSep, a1, a2);
+          ctx.lineWidth = sepW;
+          ctx.strokeStyle = dialBg;
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(cx, cy, rLine, a1, a2);
+          ctx.lineWidth = lineW;
+          ctx.strokeStyle = colorOf(oldSt);
+          ctx.stroke();
+        }
+      }
       drawArcText(rg.label, cx, cy, (rg.rOut + rg.rIn) / 2, r * 0.085);
     }
   } else {
@@ -292,6 +359,31 @@ function render() {
       if (activeRange && i >= activeRange.first && i <= activeRange.last) {
         ctx.fillStyle = 'rgba(255,255,255,0.28)';
         ctx.fill();
+      }
+    }
+    if (D.baselineSlots) {
+      const lineW = Math.max(2.5, r * 0.032);
+      const sepW = Math.max(1, r * 0.006);
+      const rLine = rPie - lineW / 2;
+      const rSep = rPie - lineW - sepW / 2;
+      ctx.lineCap = 'butt';
+      for (let i = 0; i < 48; i++) {
+        const oldSt = D.baselineSlots[i];
+        const curSt = D.slots[i];
+        if (oldSt < 0 || !isOutageSide(oldSt) || oldSt === curSt) continue;
+        const nextSame = i + 1 < 48 && D.baselineSlots[i + 1] === oldSt && D.slots[i + 1] !== oldSt;
+        const a1 = (-90 + i * 7.5) * Math.PI / 180;
+        const a2 = (-90 + (i + 1) * 7.5 + (nextSame ? 0.2 : 0)) * Math.PI / 180;
+        ctx.beginPath();
+        ctx.arc(cx, cy, rSep, a1, a2);
+        ctx.lineWidth = sepW;
+        ctx.strokeStyle = dialBg;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(cx, cy, rLine, a1, a2);
+        ctx.lineWidth = lineW;
+        ctx.strokeStyle = colorOf(oldSt);
+        ctx.stroke();
       }
     }
   }
@@ -326,21 +418,48 @@ function render() {
       ? (-90 + (D.dayMinutes % 720) / 720 * 360) * Math.PI / 180
       : (-90 + D.dayMinutes / 1440 * 360) * Math.PI / 180;
     const dx = Math.cos(angle), dy = Math.sin(angle), px = -dy, py = dx;
+    const tipLen = r * 0.72, splitLen = r * 0.46, tail = r * 0.11;
+    const half = r * 0.028, splitHalf = r * 0.017;
+    const haloCol = D.dark ? D.colors.HAND_HALO_DARK : D.colors.HAND_HALO_LIGHT;
+    const bodyCol = D.dark ? D.colors.HAND_DARK : D.colors.HAND_LIGHT;
+    const tipCol = D.dark ? D.colors.HAND_TIP_DARK : D.colors.HAND_TIP_LIGHT;
+    const haloW = r * (D.dark ? 0.028 : 0.024);
+
     ctx.beginPath();
-    ctx.moveTo(cx + dx * r * 0.68, cy + dy * r * 0.68);
-    ctx.lineTo(cx + px * r * 0.03, cy + py * r * 0.03);
-    ctx.lineTo(cx - dx * r * 0.10, cy - dy * r * 0.10);
-    ctx.lineTo(cx - px * r * 0.03, cy - py * r * 0.03);
+    ctx.moveTo(cx + dx * tipLen, cy + dy * tipLen);
+    ctx.lineTo(cx + dx * splitLen + px * splitHalf, cy + dy * splitLen + py * splitHalf);
+    ctx.lineTo(cx + px * half, cy + py * half);
+    ctx.lineTo(cx - dx * tail, cy - dy * tail);
+    ctx.lineTo(cx - px * half, cy - py * half);
+    ctx.lineTo(cx + dx * splitLen - px * splitHalf, cy + dy * splitLen - py * splitHalf);
     ctx.closePath();
-    ctx.fillStyle = D.dark ? D.colors.HAND_DARK : D.colors.HAND_LIGHT;
-    ctx.fill();
-    ctx.lineWidth = r * 0.012;
-    ctx.strokeStyle = dialBg;
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = haloW;
+    ctx.strokeStyle = haloCol;
     ctx.stroke();
+    ctx.fillStyle = bodyCol;
+    ctx.fill();
+
     ctx.beginPath();
-    ctx.arc(cx, cy, r * 0.045, 0, Math.PI * 2);
+    ctx.moveTo(cx + dx * tipLen, cy + dy * tipLen);
+    ctx.lineTo(cx + dx * splitLen + px * splitHalf, cy + dy * splitLen + py * splitHalf);
+    ctx.lineTo(cx + dx * splitLen - px * splitHalf, cy + dy * splitLen - py * splitHalf);
+    ctx.closePath();
+    ctx.fillStyle = tipCol;
     ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.044, 0, Math.PI * 2);
+    ctx.lineWidth = haloW;
+    ctx.strokeStyle = haloCol;
     ctx.stroke();
+    ctx.fillStyle = bodyCol;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.017, 0, Math.PI * 2);
+    ctx.fillStyle = tipCol;
+    ctx.fill();
   }
 
   // Плашка инфо
@@ -435,10 +554,26 @@ function selectSlot(slot) {
   activeRange = { first, last };
   const shortDur = formatDurationRu(last - first + 1);
   let sub = D.gpvName + ': ' + statusRu(st) + ' (' + shortDur + ')';
-  if (st === D.status.POSSIBLE || st === D.status.POSSIBLE_ON || st === D.status.POWER_ON) {
+  if (isHardOutage(st)) {
+    let hardFirst = first, hardLast = last;
+    while (hardFirst > 0 && isHardOutage(D.slots[hardFirst - 1])) hardFirst--;
+    while (hardLast < 47 && isHardOutage(D.slots[hardLast + 1])) hardLast++;
+    let fullFirst = hardFirst, fullLast = hardLast;
+    while (fullFirst > 0 && isOutageSide(D.slots[fullFirst - 1])) fullFirst--;
+    while (fullLast < 47 && isOutageSide(D.slots[fullLast + 1])) fullLast++;
+    if (hardFirst !== first || hardLast !== last) {
+      const hardDur = formatDurationRu(hardLast - hardFirst + 1);
+      const hardLabel = st === D.status.EXTRA_OUTAGE ? 'С прогнозируемым' : 'С дополнительным';
+      sub += ' · ' + hardLabel + ': с ' + slotTime(hardFirst) + ' по ' + slotTime(hardLast + 1) + ' (' + hardDur + ')';
+    }
+    if (fullFirst !== hardFirst || fullLast !== hardLast) {
+      const fullDur = formatDurationRu(fullLast - fullFirst + 1);
+      sub += ' · Всего возможно без света: с ' + slotTime(fullFirst) + ' по ' + slotTime(fullLast + 1) + ' (' + fullDur + ')';
+    }
+  } else if (st === D.status.POSSIBLE || st === D.status.POSSIBLE_ON || st === D.status.POWER_ON) {
     const sameSide = (v) =>
       st === D.status.POSSIBLE
-        ? (v === D.status.POSSIBLE || v === D.status.OUTAGE)
+        ? isOutageSide(v)
         : (v === D.status.POWER_ON || v === D.status.POSSIBLE_ON);
     let fullFirst = first, fullLast = last;
     while (fullFirst > 0 && sameSide(D.slots[fullFirst - 1])) fullFirst--;

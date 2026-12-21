@@ -34,7 +34,7 @@ test('Kyiv timezone formatting and DST-safe wall clock conversion', () => {
   assert.equal(rangeS.to, Math.floor(Date.UTC(2026, 6, 15, 21, 0, 0) / 1000) - 1);
 });
 
-test('parseDays parses slots and respects OUTAGE > POSSIBLE > POSSIBLE_ON > POWER_ON precedence', () => {
+test('parseDays parses slots and respects EXTRA_OUTAGE > OUTAGE > POSSIBLE > POSSIBLE_ON > POWER_ON precedence', () => {
   const sample = JSON.stringify([
     {
       from: '2026-01-14T22:00:00Z',
@@ -45,6 +45,7 @@ test('parseDays parses slots and respects OUTAGE > POSSIBLE > POSSIBLE_ON > POWE
         { outage_queue_id: 21, time_series_id: 1, type: 'OFF' },
         { outage_queue_id: 21, time_series_id: 2, type: 'PROBABLY_OFF' },
         { outage_queue_id: 21, time_series_id: 2, type: 'POSSIBLE_OUTAGE' },
+        { outage_queue_id: 21, time_series_id: 3, type: 'OFF' },
         { outage_queue_id: 21, time_series_id: 3, type: 'SURE_OFF' },
         { outage_queue_id: 21, time_series_id: 4, type: 'POSSIBLE_OUTAGE' },
         { outage_queue_id: 21, time_series_id: 5, type: 'UNKNOWN_TYPE' },
@@ -60,7 +61,7 @@ test('parseDays parses slots and respects OUTAGE > POSSIBLE > POSSIBLE_ON > POWE
 
   assert.equal(logic.statusAt(day, 21, 0), PowerStatus.OUTAGE);
   assert.equal(logic.statusAt(day, 21, 1), PowerStatus.POSSIBLE);
-  assert.equal(logic.statusAt(day, 21, 2), PowerStatus.OUTAGE);
+  assert.equal(logic.statusAt(day, 21, 2), PowerStatus.EXTRA_OUTAGE);
   assert.equal(logic.statusAt(day, 21, 3), PowerStatus.POSSIBLE_ON);
   assert.equal(logic.statusAt(day, 21, 4), PowerStatus.POWER_ON);
   assert.equal(logic.statusAt(day, 999, 0), PowerStatus.POWER_ON);
@@ -186,6 +187,15 @@ test('hasScheduleChanged matches Android SoundAlert rules', () => {
     },
   ]);
   assert.equal(logic.hasScheduleChanged(base, withGrey, prevSameDay, nowSameDay, profile), false);
+  // Переход «прогнозируемое (OFF) ↔ дополнительное (SURE_OFF)» должен вызывать сигнал
+  const withExtra = logic.parseDays([
+    {
+      from: dayStart,
+      to: dayEnd,
+      series: [{ outage_queue_id: 21, time_series_id: 10, type: 'SURE_OFF' }],
+    },
+  ]);
+  assert.equal(logic.hasScheduleChanged(base, withExtra, prevSameDay, nowSameDay, profile), true);
   // Адрес не выбран — не срабатывает
   assert.equal(
     logic.hasScheduleChanged(base, modified, prevSameDay, nowSameDay, { gpvId: -1, gavId: -1 }),
@@ -426,18 +436,31 @@ test('buildInteractiveDialHtml produces valid HTML containing canvas, segments, 
     {
       from: '2026-01-14T22:00:00Z',
       to: '2026-01-15T22:00:00Z',
-      series: [{ outage_queue_id: 21, time_series_id: 1, type: 'OFF' }],
+      series: [
+        { outage_queue_id: 21, time_series_id: 1, type: 'OFF' },
+        { outage_queue_id: 21, time_series_id: 2, type: 'SURE_OFF' },
+      ],
     },
   ]);
   const state = {
     profiles: [{ id: 'p1', name: 'Дом', houseId: 1, gpvId: 21, gpvName: '4.1', gavId: 5, gavName: '5', mode12: true, theme: 'dark' }],
     fetchedAt: now,
     failed: false,
+    baselineDate: '2026-01-15',
+    baselineScheduleJson: JSON.stringify([
+      {
+        from: '2026-01-14T22:00:00Z',
+        to: '2026-01-15T22:00:00Z',
+        series: [{ outage_queue_id: 21, time_series_id: 5, type: 'OFF' }],
+      },
+    ]),
     emergenciesByHouse: {},
   };
   const html = buildInteractiveDialHtml(state, state.profiles[0], days, now);
   assert.ok(html.includes('<canvas id="dial">'));
   assert.ok(html.includes('00:00 – 00:30'));
+  assert.ok(html.includes('Дополнительное отключение'));
+  assert.ok(html.includes('Было в начале суток'));
   assert.ok(html.includes('Дом'));
 
   const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
