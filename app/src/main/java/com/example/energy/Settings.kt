@@ -28,6 +28,7 @@ const val EXTRA_NEW_PROFILE = "new_profile"
 private const val REQ_RINGTONE = 1001
 private const val STATE_SOUND_ENABLED = "state_sound_enabled"
 private const val STATE_SOUND_URI = "state_sound_uri"
+private const val STATE_COUNTDOWN_ENABLED = "state_countdown_enabled"
 
 // Экран настроек: обновление приложения, управление профилями адресов,
 // тема оформления, интервал обновления, шкала 24/12 ч, адрес профиля и звук изменения графика.
@@ -62,6 +63,7 @@ class SettingsActivity : Activity() {
     private lateinit var streetSearch: AutoCompleteTextView
     private lateinit var houseSearch: AutoCompleteTextView
     private lateinit var currentLabel: TextView
+    private lateinit var countdownSwitch: Switch
     private lateinit var soundSwitch: Switch
     private lateinit var soundPickBtn: Button
     private lateinit var soundTestBtn: Button
@@ -167,6 +169,16 @@ class SettingsActivity : Activity() {
         }
         root.addView(currentLabel)
 
+        root.addView(sectionLabel("Обратный отсчёт"))
+
+        val countdownToggleRow = row(root)
+        countdownToggleRow.addView(rowLabel("Показывать время до смены света"), weightedBy(1f))
+        countdownSwitch = Switch(this)
+        countdownSwitch.isChecked =
+            b?.getBoolean(STATE_COUNTDOWN_ENABLED, isCountdownEnabled(this))
+                ?: isCountdownEnabled(this)
+        countdownToggleRow.addView(countdownSwitch)
+
         root.addView(sectionLabel("Звук при изменении графика"))
 
         val soundToggleRow = row(root)
@@ -261,6 +273,7 @@ class SettingsActivity : Activity() {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_SOUND_ENABLED, soundSwitch.isChecked)
         outState.putString(STATE_SOUND_URI, selectedSoundUri)
+        outState.putBoolean(STATE_COUNTDOWN_ENABLED, countdownSwitch.isChecked)
     }
 
     @Suppress("DEPRECATION")
@@ -724,6 +737,7 @@ class SettingsActivity : Activity() {
     }
 
     private fun finishSave(saved: AddressProfile) {
+        saveCountdownEnabled(this, countdownSwitch.isChecked)
         saveSoundSettings(this, soundSwitch.isChecked, selectedSoundUri)
         schedule(this)
         updateAll(this)

@@ -15,6 +15,7 @@ import android.graphics.Canvas
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.view.View
 import android.widget.RemoteViews
 import androidx.core.content.ContextCompat
@@ -47,82 +48,152 @@ private val refreshLock = Any()
 private val unlockLock = Any()
 private val forecastHandler by lazy { Handler(Looper.getMainLooper()) }
 private var forecastRevertRunnable: Runnable? = null
-private var unlockReceiver: BroadcastReceiver? = null
+private var screenReceiver: BroadcastReceiver? = null
+private var timeTickReceiver: BroadcastReceiver? = null
 
 class EnergyApp : Application() {
     override fun onCreate() {
         super.onCreate()
         if (hasWidgets(this)) {
-            registerUnlockReceiver(this)
+            registerScreenReceivers(this)
         }
     }
 }
 
-private fun registerUnlockReceiver(ctx: Context) {
+private fun registerTimeTickReceiver(ctx: Context) {
     val appCtx = ctx.applicationContext
     synchronized(unlockLock) {
-        if (unlockReceiver != null) return
-        val r = object : BroadcastReceiver() {
+        if (timeTickReceiver != null) return
+        val tick = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
-                if (intent.action != Intent.ACTION_USER_PRESENT) return
+                if (intent.action != Intent.ACTION_TIME_TICK) return
                 if (!hasWidgets(appCtx)) {
-                    unregisterUnlockReceiver(appCtx)
+                    unregisterScreenReceivers(appCtx)
                     return
                 }
-                // Сразу корректируем положение стрелки на виджете
+                // Локальная перерисовка раз в минуту при включённом экране: точная стрелка и счётчики без сети
                 updateAll(appCtx)
-
-                val now = System.currentTimeMillis()
-                val lastPoll = maxOf(fetchedAt(appCtx), lastRefreshStartedAtMs())
-                if (isRefreshInFlight() || (now - lastPoll) < UNLOCK_REFRESH_COOLDOWN_MS) {
-                    return
-                }
-                if (!isOnline(appCtx)) return
-
-                markRefreshStarted()
-                val pending = goAsync()
-                val finished = AtomicBoolean(false)
-                val finishOnce = Runnable {
-                    if (finished.compareAndSet(false, true)) {
-                        try {
-                            pending.finish()
-                        } catch (_: Exception) {
-                        }
-                    }
-                }
-                forecastHandler.postDelayed(finishOnce, GO_ASYNC_MAX_MS)
-                Thread {
-                    try {
-                        val ok = refreshSchedule(appCtx)
-                        if (ok) cancelCatchup(appCtx) else refreshWhenOnline(appCtx)
-                    } finally {
-                        if (hasWidgets(appCtx)) {
-                            updateAll(appCtx)
-                        }
-                        forecastHandler.removeCallbacks(finishOnce)
-                        finishOnce.run()
-                    }
-                }.start()
             }
         }
         try {
             ContextCompat.registerReceiver(
                 appCtx,
-                r,
-                IntentFilter(Intent.ACTION_USER_PRESENT),
+                tick,
+                IntentFilter(Intent.ACTION_TIME_TICK),
                 ContextCompat.RECEIVER_NOT_EXPORTED
             )
-            unlockReceiver = r
+            timeTickReceiver = tick
         } catch (_: Exception) {
         }
     }
 }
 
-private fun unregisterUnlockReceiver(ctx: Context) {
+private fun unregisterTimeTickReceiver(ctx: Context) {
     val appCtx = ctx.applicationContext
+    val tick = synchronized(unlockLock) {
+        val prev = timeTickReceiver
+        timeTickReceiver = null
+        prev
+    }
+    if (tick != null) {
+        try {
+            appCtx.unregisterReceiver(tick)
+        } catch (_: Exception) {
+        }
+    }
+}
+
+private fun registerScreenReceivers(ctx: Context) {
+    val appCtx = ctx.applicationContext
+    synchronized(unlockLock) {
+        if (screenReceiver == null) {
+            val r = object : BroadcastReceiver() {
+                override fun onReceive(c: Context, intent: Intent) {
+                    when (intent.action) {
+                        Intent.ACTION_SCREEN_OFF -> {
+                            unregisterTimeTickReceiver(appCtx)
+                        }
+                        Intent.ACTION_SCREEN_ON -> {
+                            if (!hasWidgets(appCtx)) {
+                                unregisterScreenReceivers(appCtx)
+                                return
+                            }
+                            registerTimeTickReceiver(appCtx)
+                            updateAll(appCtx)
+                        }
+                        Intent.ACTION_USER_PRESENT -> {
+                            if (!hasWidgets(appCtx)) {
+                                unregisterScreenReceivers(appCtx)
+                                return
+                            }
+                            registerTimeTickReceiver(appCtx)
+                            // Сразу корректируем положение стрелки и счётчики на виджете
+                            updateAll(appCtx)
+
+                            val now = System.currentTimeMillis()
+                            val lastPoll = maxOf(fetchedAt(appCtx), lastRefreshStartedAtMs())
+                            if (isRefreshInFlight() || (now - lastPoll) < UNLOCK_REFRESH_COOLDOWN_MS) {
+                                return
+                            }
+                            if (!isOnline(appCtx)) return
+
+                            markRefreshStarted()
+                            val pending = goAsync()
+                            val finished = AtomicBoolean(false)
+                            val finishOnce = Runnable {
+                                if (finished.compareAndSet(false, true)) {
+                                    try {
+                                        pending.finish()
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            }
+                            forecastHandler.postDelayed(finishOnce, GO_ASYNC_MAX_MS)
+                            Thread {
+                                try {
+                                    val ok = refreshSchedule(appCtx)
+                                    if (ok) cancelCatchup(appCtx) else refreshWhenOnline(appCtx)
+                                } finally {
+                                    if (hasWidgets(appCtx)) {
+                                        updateAll(appCtx)
+                                    }
+                                    forecastHandler.removeCallbacks(finishOnce)
+                                    finishOnce.run()
+                                }
+                            }.start()
+                        }
+                    }
+                }
+            }
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_USER_PRESENT)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+            }
+            try {
+                ContextCompat.registerReceiver(
+                    appCtx,
+                    r,
+                    filter,
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                screenReceiver = r
+            } catch (_: Exception) {
+            }
+        }
+    }
+    val pm = appCtx.getSystemService(PowerManager::class.java)
+    if (pm == null || pm.isInteractive) {
+        registerTimeTickReceiver(appCtx)
+    }
+}
+
+private fun unregisterScreenReceivers(ctx: Context) {
+    val appCtx = ctx.applicationContext
+    unregisterTimeTickReceiver(appCtx)
     val r = synchronized(unlockLock) {
-        val prev = unlockReceiver
-        unlockReceiver = null
+        val prev = screenReceiver
+        screenReceiver = null
         prev
     }
     if (r != null) {
@@ -300,7 +371,7 @@ fun cancelBackgroundWork(ctx: Context) {
     wm.cancelUniqueWork(CATCHUP_WORK)
     clearWidgetForecast(ctx)
     clearWidgetRefreshing(ctx)
-    unregisterUnlockReceiver(ctx)
+    unregisterScreenReceivers(ctx)
     cancelRedraw(ctx)
 }
 
@@ -386,6 +457,12 @@ fun renderWidget(ctx: Context, mgr: AppWidgetManager, id: Int) {
     }
 
     val warn = warningText(ctx)
+    val emergencies = activeEmergencies(ctx, now, p.houseId)
+    val countdown = if (!showingForecast && isCountdownEnabled(ctx)) {
+        computeCountdown(today, p.gpvId, now, activeEmergency(emergencies, now) != null)
+    } else {
+        null
+    }
     val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
     if (showingForecast && tomorrow != null) {
         drawDial(
@@ -404,7 +481,7 @@ fun renderWidget(ctx: Context, mgr: AppWidgetManager, id: Int) {
             Canvas(bmp), px.toFloat(), today, p.gpvId, now,
             badgesFor(today, now, p),
             warning = warn,
-            emergencies = activeEmergencies(ctx, now, p.houseId),
+            emergencies = emergencies,
             info = infoLines(ctx, p),
             mode12 = p.mode12,
             dark = isDarkTheme(ctx, p.theme),
@@ -431,10 +508,30 @@ fun renderWidget(ctx: Context, mgr: AppWidgetManager, id: Int) {
         "setBackgroundResource",
         if (showingForecast) R.drawable.bg_refresh_pressed else android.R.color.transparent
     )
-    views.setOnClickPendingIntent(R.id.dial, pendingActivity(ctx, MainActivity::class.java, 10))
+    val openApp = pendingActivity(ctx, MainActivity::class.java, 10)
+    views.setOnClickPendingIntent(R.id.dial, openApp)
     views.setOnClickPendingIntent(R.id.refresh_box, pendingRefresh(ctx))
     views.setOnClickPendingIntent(R.id.forecast, pendingToggleForecast(ctx))
+    applyCountdownPill(views, R.id.countdown_left, countdown?.leftPill, openApp)
+    applyCountdownPill(views, R.id.countdown_right, countdown?.rightPill, openApp)
     mgr.updateAppWidget(id, views)
+}
+
+private fun applyCountdownPill(
+    views: RemoteViews,
+    viewId: Int,
+    pill: CountdownPill?,
+    clickIntent: PendingIntent
+) {
+    if (pill == null) {
+        views.setViewVisibility(viewId, View.GONE)
+        return
+    }
+    views.setViewVisibility(viewId, View.VISIBLE)
+    views.setTextViewText(viewId, formatCountdownWidget(pill.minutes))
+    views.setTextColor(viewId, pill.style.textColor)
+    views.setInt(viewId, "setBackgroundResource", pill.style.drawableRes)
+    views.setOnClickPendingIntent(viewId, clickIntent)
 }
 
 private fun pendingActivity(ctx: Context, cls: Class<*>, req: Int): PendingIntent =
@@ -504,7 +601,7 @@ fun scheduleNextRedraw(ctx: Context) {
         cancelRedraw(ctx)
         return
     }
-    registerUnlockReceiver(ctx)
+    registerScreenReceivers(ctx)
     val am = ctx.getSystemService(AlarmManager::class.java) ?: return
     am.setAndAllowWhileIdle(AlarmManager.RTC, nextRedrawAtMs(ctx), pendingRedraw(ctx))
 }

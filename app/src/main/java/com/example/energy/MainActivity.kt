@@ -13,6 +13,8 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -20,6 +22,7 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import java.time.Instant
 import kotlin.math.atan2
@@ -122,10 +125,19 @@ class MainActivity : Activity() {
     private lateinit var dial: DialView
     private lateinit var hint: TextView
     private lateinit var profileBar: LinearLayout
+    private lateinit var countdownCard: LinearLayout
+    private lateinit var widgetLegendCard: LinearLayout
     private lateinit var legendCard: LinearLayout
     private lateinit var forecastBtn: Button
     private var appliedDark = false
     private var showingForecast = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val minuteTickRunnable = Runnable {
+        if (!isFinishing && !isDestroyed) {
+            reload()
+            scheduleMinuteTick()
+        }
+    }
 
     override fun onCreate(b: Bundle?) {
         appliedDark = applyAppTheme(this)
@@ -171,14 +183,51 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
 
+        countdownCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            visibility = View.GONE
+        }
+        widgetLegendCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { showWidgetColorsDialog() }
+            visibility = View.GONE
+        }
+        val leftCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.BOTTOM
+            addView(
+                countdownCard,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+            addView(
+                widgetLegendCard,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, dp(6), 0, 0) }
+            )
+        }
         legendCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(10), dp(6), dp(10), dp(6))
         }
-        val legendWrap = LinearLayout(this).apply {
+        val bottomRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
+            gravity = Gravity.BOTTOM
             setPadding(dp(12), dp(0), dp(12), dp(6))
+            addView(
+                leftCol,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(0, 0, dp(8), 0)
+                }
+            )
             addView(
                 legendCard,
                 LinearLayout.LayoutParams(
@@ -196,7 +245,7 @@ class MainActivity : Activity() {
         root.addView(hint)
         root.addView(dial, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(
-            legendWrap,
+            bottomRow,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         )
         root.addView(row)
@@ -216,6 +265,7 @@ class MainActivity : Activity() {
             return
         }
         reload()
+        scheduleMinuteTick()
         if (!hasWidgets(this)) {
             cancelBackgroundWork(this)
             if (!recentlyRefreshed()) {
@@ -227,6 +277,17 @@ class MainActivity : Activity() {
                 refreshNow()
             }
         }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        mainHandler.removeCallbacks(minuteTickRunnable)
+    }
+
+    private fun scheduleMinuteTick() {
+        mainHandler.removeCallbacks(minuteTickRunnable)
+        val delayMs = 60_000L - (System.currentTimeMillis() % 60_000L) + 150L
+        mainHandler.postDelayed(minuteTickRunnable, delayMs)
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -348,18 +409,186 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun cardBackground(dark: Boolean): GradientDrawable = GradientDrawable().apply {
+        cornerRadius = dp(10).toFloat()
+        if (dark) {
+            setColor(0xFF222222.toInt())
+            setStroke(dp(1).coerceAtLeast(1), 0xFF3E3E3E.toInt())
+        } else {
+            setColor(0xFFF5F5F5.toInt())
+            setStroke(dp(1).coerceAtLeast(1), 0xFFDCDCDC.toInt())
+        }
+    }
+
+    private fun createOvalPreview(
+        text: String,
+        style: CountdownPillStyle,
+        textSp: Float,
+        padH: Int,
+        padV: Int
+    ): TextView {
+        val bg = GradientDrawable().apply {
+            cornerRadius = dp(999).toFloat()
+            setColor(style.bgColor)
+            setStroke((1.5f * resources.displayMetrics.density).toInt().coerceAtLeast(1), style.strokeColor)
+        }
+        return TextView(this).apply {
+            this.text = text
+            textSize = textSp
+            gravity = Gravity.CENTER
+            setTextColor(style.textColor)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(dp(padH), dp(padV), dp(padH), dp(padV))
+            background = bg
+        }
+    }
+
+    private fun renderCountdown(countdown: CountdownState?, dark: Boolean) {
+        countdownCard.removeAllViews()
+        if (countdown == null || countdown.lines.isEmpty()) {
+            countdownCard.visibility = View.GONE
+            return
+        }
+        countdownCard.visibility = View.VISIBLE
+        countdownCard.background = cardBackground(dark)
+        val labelColor = if (dark) 0xFFBBBBBB.toInt() else 0xFF555555.toInt()
+        countdown.lines.forEachIndexed { idx, item ->
+            val block = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                if (idx > 0) setPadding(0, dp(4), 0, 0)
+            }
+            block.addView(TextView(this).apply {
+                text = item.label
+                textSize = 11f
+                setTextColor(labelColor)
+            })
+            block.addView(TextView(this).apply {
+                text = formatCountdownLong(item.minutes)
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(countdownAccentColor(item.accent, dark))
+            })
+            countdownCard.addView(block)
+        }
+    }
+
+    private fun renderWidgetLegend(visible: Boolean, dark: Boolean) {
+        widgetLegendCard.removeAllViews()
+        if (!visible) {
+            widgetLegendCard.visibility = View.GONE
+            return
+        }
+        widgetLegendCard.visibility = View.VISIBLE
+        widgetLegendCard.background = cardBackground(dark)
+        val titleColor = if (dark) 0xFF90CAF9.toInt() else 0xFF1565C0.toInt()
+        val subColor = if (dark) 0xFFCCCCCC.toInt() else 0xFF444444.toInt()
+
+        widgetLegendCard.addView(TextView(this).apply {
+            text = "Овалы виджета ⓘ"
+            textSize = 11.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(titleColor)
+        })
+        widgetLegendCard.addView(TextView(this).apply {
+            text = "Фон — сейчас · цифры — цель"
+            textSize = 10.5f
+            setTextColor(subColor)
+            setPadding(0, dp(1), 0, dp(4))
+        })
+        val previewRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val samples = listOf(
+            Pair("25", CountdownPillStyle.YELLOW_ON_GREEN),
+            Pair("01:25", CountdownPillStyle.RED_ON_GREEN),
+            Pair("02:10", CountdownPillStyle.GREEN_ON_RED)
+        )
+        samples.forEachIndexed { idx, (txt, style) ->
+            val chip = createOvalPreview(txt, style, textSp = 9.5f, padH = 5, padV = 1)
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { if (idx > 0) setMargins(dp(4), 0, 0, 0) }
+            previewRow.addView(chip, lp)
+        }
+        widgetLegendCard.addView(previewRow)
+    }
+
+    private fun showWidgetColorsDialog() {
+        val dark = isDarkTheme(this)
+        val textColor = if (dark) 0xFFEEEEEE.toInt() else 0xFF212121.toInt()
+        val subColor = if (dark) 0xFFBBBBBB.toInt() else 0xFF555555.toInt()
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+        }
+        container.addView(TextView(this).apply {
+            text = "На виджете цвет фона овала означает текущий статус, а цвет цифр — ближайший переход. Если часов нет, показаны только минуты."
+            textSize = 13f
+            setTextColor(subColor)
+            setPadding(0, 0, 0, dp(10))
+        })
+
+        val sampleTexts = mapOf(
+            CountdownPillStyle.YELLOW_ON_GREEN to "25",
+            CountdownPillStyle.RED_ON_GREEN to "01:25",
+            CountdownPillStyle.GREEN_ON_YELLOW to "20",
+            CountdownPillStyle.RED_ON_YELLOW to "15",
+            CountdownPillStyle.YELLOW_ON_RED to "02:30",
+            CountdownPillStyle.GREEN_ON_RED to "03:00"
+        )
+        CountdownPillStyle.values().forEach { style ->
+            val rowView = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(5), 0, dp(5))
+            }
+            val chip = createOvalPreview(
+                sampleTexts[style] ?: "01:25",
+                style,
+                textSp = 12f,
+                padH = 8,
+                padV = 3
+            ).apply { minWidth = dp(52) }
+            rowView.addView(
+                chip,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 0, dp(10), 0) }
+            )
+            val descCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            descCol.addView(TextView(this).apply {
+                text = style.position
+                textSize = 11.5f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(subColor)
+            })
+            descCol.addView(TextView(this).apply {
+                text = style.meaning
+                textSize = 13f
+                setTextColor(textColor)
+            })
+            rowView.addView(
+                descCol,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            container.addView(rowView)
+        }
+
+        val scroll = ScrollView(this).apply { addView(container) }
+        AlertDialog.Builder(this)
+            .setTitle("Цветовая маркировка виджета")
+            .setView(scroll)
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
     private fun renderLegend(dark: Boolean) {
         legendCard.removeAllViews()
-        legendCard.background = GradientDrawable().apply {
-            cornerRadius = dp(10).toFloat()
-            if (dark) {
-                setColor(0xFF222222.toInt())
-                setStroke(dp(1).coerceAtLeast(1), 0xFF3E3E3E.toInt())
-            } else {
-                setColor(0xFFF5F5F5.toInt())
-                setStroke(dp(1).coerceAtLeast(1), 0xFFDCDCDC.toInt())
-            }
-        }
+        legendCard.background = cardBackground(dark)
         val textColor = if (dark) 0xFFDDDDDD.toInt() else 0xFF333333.toInt()
         val items = listOf(
             Triple(SwatchKind.SOLID, colorOf(PowerStatus.POWER_ON), "Свет есть"),
@@ -438,6 +667,7 @@ class MainActivity : Activity() {
         forecastBtn.text = if (showingForecast) "Сегодня" else "Завтра"
 
         val warn = warningText(this)
+        val countdownEnabled = isCountdownEnabled(this)
         if (showingForecast && tomorrow != null) {
             dial.day = tomorrow
             dial.baselineDay = null
@@ -451,23 +681,33 @@ class MainActivity : Activity() {
             dial.showHand = false
             dial.banner = forecastBannerText(tomorrow, hasConnectionWarning = warn != null)
             dial.invalidate()
+            renderCountdown(null, dark)
+            renderWidgetLegend(false, dark)
             hint.text = when {
                 p.gpvId < 0 -> "Выберите адрес в настройках."
                 else -> "Прогноз на завтра (${formatShortDate(tomorrow.date)}). Нажмите на зону, чтобы увидеть время и статус."
             }
         } else {
+            val emergencies = activeEmergencies(this, now, p.houseId)
+            val countdown = if (countdownEnabled) {
+                computeCountdown(today, p.gpvId, now, activeEmergency(emergencies, now) != null)
+            } else {
+                null
+            }
             dial.day = today
             dial.baselineDay = today?.let { loadBaselineDay(this, it.date) }
             dial.gpvId = p.gpvId
             dial.badges = badgesFor(today, now, p)
             dial.warning = warn
-            dial.emergencies = activeEmergencies(this, now, p.houseId)
+            dial.emergencies = emergencies
             dial.info = infoLines(this, p)
             dial.mode12 = p.mode12
             dial.dark = dark
             dial.showHand = true
             dial.banner = null
             dial.invalidate()
+            renderCountdown(countdown, dark)
+            renderWidgetLegend(countdownEnabled, dark)
             hint.text = when {
                 today == null -> "Нет данных на сегодня. Нажмите «Обновить»."
                 p.gpvId < 0 -> "Выберите адрес в настройках."
