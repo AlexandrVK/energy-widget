@@ -588,12 +588,17 @@ class SettingsActivity : Activity() {
     }
 
     private fun checkNow() {
+        checkBtn.isEnabled = false
         status.text = "Проверяю…"
         Thread {
-            val ok = checkForUpdate(applicationContext) != null
+            val res = checkForUpdateDetailed(applicationContext)
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                if (!ok) toast("Не удалось проверить обновления")
+                checkBtn.isEnabled = true
+                if (res.info == null) {
+                    val reason = res.error?.let { " ($it)" } ?: ""
+                    toast("Не удалось проверить обновления$reason")
+                }
                 renderStatus()
             }
         }.start()
@@ -607,6 +612,7 @@ class SettingsActivity : Activity() {
             startActivity(Intent("android.settings.MANAGE_UNKNOWN_APP_SOURCES", Uri.parse("package:$packageName")))
             return
         }
+        updateBtn.isEnabled = false
         status.text = "Загрузка обновления…"
         Thread {
             try {
@@ -620,10 +626,10 @@ class SettingsActivity : Activity() {
                     }
                     renderStatus()
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    toast("Не удалось загрузить обновление")
+                    toast("Не удалось загрузить обновление (${describeUpdateError(e)})")
                     renderStatus()
                 }
             }
