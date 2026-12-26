@@ -44,6 +44,23 @@ class DialView(ctx: Context) : View(ctx) {
     var onSlot: ((Int) -> Unit)? = null
     var onEmergency: ((List<Emergency>) -> Unit)? = null
 
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val density = resources.displayMetrics.density
+        val minDial = (240f * density).toInt()
+        val w = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) {
+            minDial
+        } else {
+            MeasureSpec.getSize(widthMeasureSpec)
+        }
+        val preferred = if (w > 0) minOf(w, minDial) else minDial
+        val h = when (MeasureSpec.getMode(heightMeasureSpec)) {
+            MeasureSpec.EXACTLY -> MeasureSpec.getSize(heightMeasureSpec)
+            MeasureSpec.AT_MOST -> minOf(preferred, MeasureSpec.getSize(heightMeasureSpec))
+            else -> preferred
+        }
+        setMeasuredDimension(w, h)
+    }
+
     override fun onDraw(c: Canvas) {
         val s = minOf(width, height).toFloat()
         c.translate((width - s) / 2f, (height - s) / 2f)
@@ -125,6 +142,7 @@ class MainActivity : Activity() {
     private lateinit var dial: DialView
     private lateinit var hint: TextView
     private lateinit var profileBar: LinearLayout
+    private lateinit var leftCol: LinearLayout
     private lateinit var countdownCard: LinearLayout
     private lateinit var widgetLegendCard: LinearLayout
     private lateinit var legendCard: LinearLayout
@@ -196,7 +214,7 @@ class MainActivity : Activity() {
             setOnClickListener { showWidgetColorsDialog() }
             visibility = View.GONE
         }
-        val leftCol = LinearLayout(this).apply {
+        leftCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.BOTTOM
             addView(
@@ -218,37 +236,46 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(10), dp(6), dp(10), dp(6))
         }
-        val bottomRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.BOTTOM
+        val bottomRow = AdaptiveBottomLayout(this, leftCol, legendCard).apply {
             setPadding(dp(12), dp(0), dp(12), dp(6))
+        }
+
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             addView(
-                leftCol,
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    setMargins(0, 0, dp(8), 0)
-                }
+                profileScroll,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             )
             addView(
-                legendCard,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                )
+                hint,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            )
+            addView(
+                dial,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            addView(
+                bottomRow,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            )
+        }
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(
+                content,
+                ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             )
         }
 
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(
-            profileScroll,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            scroll,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         )
-        root.addView(hint)
-        root.addView(dial, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(
-            bottomRow,
+            row,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         )
-        root.addView(row)
         setContentView(root)
     }
 
@@ -359,6 +386,117 @@ class MainActivity : Activity() {
         )
     }
 
+    // Адаптивный нижний блок: ставит левую колонку и легенду рядом, если хватает ширины,
+    // иначе переносит их друг под друга на всю ширину (для узких экранов и крупного шрифта).
+    private inner class AdaptiveBottomLayout(
+        ctx: Context,
+        private val leftView: View,
+        private val rightView: View
+    ) : ViewGroup(ctx) {
+        private val hGap = dp(8)
+        private val vGap = dp(6)
+        private var stacked = false
+
+        init {
+            addView(leftView)
+            addView(rightView)
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val totalW = MeasureSpec.getSize(widthMeasureSpec)
+            val availW = (totalW - paddingLeft - paddingRight).coerceAtLeast(0)
+            val leftVisible = leftView.visibility != View.GONE
+            val rightVisible = rightView.visibility != View.GONE
+
+            if (!leftVisible && !rightVisible) {
+                stacked = false
+                setMeasuredDimension(totalW, paddingTop + paddingBottom)
+                return
+            }
+
+            if (!leftVisible) {
+                stacked = false
+                rightView.measure(
+                    MeasureSpec.makeMeasureSpec(availW, MeasureSpec.AT_MOST),
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+                )
+                setMeasuredDimension(totalW, rightView.measuredHeight + paddingTop + paddingBottom)
+                return
+            }
+
+            if (!rightVisible) {
+                stacked = false
+                leftView.measure(
+                    MeasureSpec.makeMeasureSpec(availW, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+                )
+                setMeasuredDimension(totalW, leftView.measuredHeight + paddingTop + paddingBottom)
+                return
+            }
+
+            rightView.measure(
+                MeasureSpec.makeMeasureSpec(availW, MeasureSpec.AT_MOST),
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+            )
+            val rightNaturalW = rightView.measuredWidth
+            val remW = availW - rightNaturalW - hGap
+            val dm = context.resources.displayMetrics
+            val fontScale = context.resources.configuration.fontScale.coerceAtLeast(1f)
+            val minLeftW = (132f * dm.density * fontScale).toInt()
+
+            if (remW >= minLeftW) {
+                stacked = false
+                leftView.measure(
+                    MeasureSpec.makeMeasureSpec(remW, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+                )
+                val h = maxOf(leftView.measuredHeight, rightView.measuredHeight)
+                setMeasuredDimension(totalW, h + paddingTop + paddingBottom)
+            } else {
+                stacked = true
+                val exactW = MeasureSpec.makeMeasureSpec(availW, MeasureSpec.EXACTLY)
+                val unspecH = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+                leftView.measure(exactW, unspecH)
+                rightView.measure(exactW, unspecH)
+                val h = leftView.measuredHeight + vGap + rightView.measuredHeight
+                setMeasuredDimension(totalW, h + paddingTop + paddingBottom)
+            }
+        }
+
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            val leftVisible = leftView.visibility != View.GONE
+            val rightVisible = rightView.visibility != View.GONE
+            val contentLeft = paddingLeft
+            val contentRight = (r - l) - paddingRight
+            val contentTop = paddingTop
+            val contentBottom = (b - t) - paddingBottom
+
+            when {
+                !leftVisible && !rightVisible -> return
+                !leftVisible -> {
+                    val rw = rightView.measuredWidth
+                    val rh = rightView.measuredHeight
+                    rightView.layout(contentRight - rw, contentBottom - rh, contentRight, contentBottom)
+                }
+                !rightVisible -> {
+                    leftView.layout(contentLeft, contentTop, contentLeft + leftView.measuredWidth, contentTop + leftView.measuredHeight)
+                }
+                stacked -> {
+                    val lh = leftView.measuredHeight
+                    leftView.layout(contentLeft, contentTop, contentLeft + leftView.measuredWidth, contentTop + lh)
+                    val ry = contentTop + lh + vGap
+                    rightView.layout(contentLeft, ry, contentLeft + rightView.measuredWidth, ry + rightView.measuredHeight)
+                }
+                else -> {
+                    val lh = leftView.measuredHeight
+                    val rh = rightView.measuredHeight
+                    leftView.layout(contentLeft, contentBottom - lh, contentLeft + leftView.measuredWidth, contentBottom)
+                    rightView.layout(contentRight - rightView.measuredWidth, contentBottom - rh, contentRight, contentBottom)
+                }
+            }
+        }
+    }
+
     private enum class SwatchKind { SOLID, EMERGENCY, CHANGED_RIM }
 
     private inner class LegendSwatchView(
@@ -435,6 +573,7 @@ class MainActivity : Activity() {
         return TextView(this).apply {
             this.text = text
             textSize = textSp
+            maxLines = 1
             gravity = Gravity.CENTER
             setTextColor(style.textColor)
             setTypeface(null, Typeface.BOLD)
@@ -443,10 +582,23 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun updateLeftColVisibility() {
+        val hasCountdown = countdownCard.visibility == View.VISIBLE
+        val hasWidgetLegend = widgetLegendCard.visibility == View.VISIBLE
+        leftCol.visibility = if (hasCountdown || hasWidgetLegend) View.VISIBLE else View.GONE
+        val lp = widgetLegendCard.layoutParams as? LinearLayout.LayoutParams ?: return
+        val topMargin = if (hasCountdown) dp(6) else 0
+        if (lp.topMargin != topMargin) {
+            lp.topMargin = topMargin
+            widgetLegendCard.layoutParams = lp
+        }
+    }
+
     private fun renderCountdown(countdown: CountdownState?, dark: Boolean) {
         countdownCard.removeAllViews()
         if (countdown == null || countdown.lines.isEmpty()) {
             countdownCard.visibility = View.GONE
+            updateLeftColVisibility()
             return
         }
         countdownCard.visibility = View.VISIBLE
@@ -470,12 +622,14 @@ class MainActivity : Activity() {
             })
             countdownCard.addView(block)
         }
+        updateLeftColVisibility()
     }
 
     private fun renderWidgetLegend(visible: Boolean, dark: Boolean) {
         widgetLegendCard.removeAllViews()
         if (!visible) {
             widgetLegendCard.visibility = View.GONE
+            updateLeftColVisibility()
             return
         }
         widgetLegendCard.visibility = View.VISIBLE
@@ -513,6 +667,7 @@ class MainActivity : Activity() {
             previewRow.addView(chip, lp)
         }
         widgetLegendCard.addView(previewRow)
+        updateLeftColVisibility()
     }
 
     private fun showWidgetColorsDialog() {
@@ -618,7 +773,14 @@ class MainActivity : Activity() {
                 textSize = 11.5f
                 setTextColor(textColor)
             }
-            rowView.addView(tv)
+            rowView.addView(
+                tv,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1f
+                )
+            )
             legendCard.addView(rowView)
         }
     }
