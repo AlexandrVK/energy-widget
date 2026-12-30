@@ -11,6 +11,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import org.json.JSONArray
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.Instant
@@ -28,6 +29,7 @@ const val KEY_WORK_MANUAL = "manual"
 private const val API_SCHEDULE = "https://off.energy.mk.ua/api/v2/schedule/active"
 private const val KEY_BASELINE_DATE = "baseline_date"
 private const val KEY_BASELINE_SCHEDULE = "baseline_schedule"
+private const val KEY_BASELINE_GPV_MAP = "baseline_gpv_by_profile"
 private val scheduleLock = Any()
 private val scheduleReqSeq = AtomicLong(0L)
 private var lastScheduleSuccessSeq = 0L
@@ -173,8 +175,13 @@ fun refreshSchedule(
             }
             return false
         }
+        val profileBefore = activeProfile(ctx)
         val emergencyOk = refreshEmergency(ctx, shouldStop = shouldStop)
         if (shouldStop()) return false
+        if (profileBefore.houseId >= 0) {
+            refreshProfileQueues(ctx, profileId = profileBefore.id, shouldStop = shouldStop)
+            if (shouldStop()) return false
+        }
 
         var scheduleOk = false
         for (attempt in 0 until attempts) {
@@ -188,8 +195,18 @@ fun refreshSchedule(
                     val prevFetchedAt = fetchedAt(ctx)
                     val oldDays = if (prevFetchedAt > 0L) loadDays(ctx) else emptyList()
                     val lastForecastDate = lastNotifiedForecastDate(ctx)
+                    val profileAfter = activeProfile(ctx)
+                    val oldProfileForAlert = if (
+                        profileAfter.id == profileBefore.id &&
+                        profileAfter.houseId == profileBefore.houseId
+                    ) {
+                        profileBefore
+                    } else {
+                        profileAfter
+                    }
                     val kind = detectScheduleAlert(
-                        oldDays, newDays, prevFetchedAt, nowMs, activeProfile(ctx), lastForecastDate
+                        oldDays, newDays, prevFetchedAt, nowMs,
+                        oldProfileForAlert, profileAfter, lastForecastDate
                     )
                     val editor = prefs(ctx).edit()
                         .putString("schedule", json)
@@ -199,6 +216,7 @@ fun refreshSchedule(
                     val todayDate = Instant.ofEpochMilli(nowMs).atZone(KYIV).toLocalDate()
                     val todayDateStr = todayDate.toString()
                     val savedBaselineDate = prefs(ctx).getString(KEY_BASELINE_DATE, null)
+                    val allProfiles = loadProfiles(ctx)
                     if (savedBaselineDate != todayDateStr && newDays.any { it.date == todayDate }) {
                         val prevScheduleJson = prefs(ctx).getString("schedule", null)
                         val prevFetchedToday = prevFetchedAt > 0L &&
@@ -210,8 +228,35 @@ fun refreshSchedule(
                         } else {
                             json
                         }
+                        val gpvMap = JSONObject()
+                        allProfiles.forEach { prof ->
+                            val baseGpv = if (prevFetchedToday && prof.id == oldProfileForAlert.id && oldProfileForAlert.gpvId >= 0) {
+                                oldProfileForAlert.gpvId
+                            } else {
+                                prof.gpvId
+                            }
+                            if (baseGpv >= 0) gpvMap.put(prof.id, baseGpv)
+                        }
                         editor.putString(KEY_BASELINE_DATE, todayDateStr)
                         editor.putString(KEY_BASELINE_SCHEDULE, baselineJson)
+                        editor.putString(KEY_BASELINE_GPV_MAP, gpvMap.toString())
+                    } else if (savedBaselineDate == todayDateStr) {
+                        val gpvMap = readBaselineGpvMap(ctx)
+                        var changedMap = false
+                        allProfiles.forEach { prof ->
+                            if (!gpvMap.has(prof.id) && prof.gpvId >= 0) {
+                                val baseGpv = if (prof.id == oldProfileForAlert.id && oldProfileForAlert.gpvId >= 0) {
+                                    oldProfileForAlert.gpvId
+                                } else {
+                                    prof.gpvId
+                                }
+                                gpvMap.put(prof.id, baseGpv)
+                                changedMap = true
+                            }
+                        }
+                        if (changedMap) {
+                            editor.putString(KEY_BASELINE_GPV_MAP, gpvMap.toString())
+                        }
                     }
                     val newTomorrow = tomorrowDay(newDays, nowMs)
                     if (newTomorrow != null) {
@@ -272,6 +317,33 @@ fun loadBaselineDay(ctx: Context, date: LocalDate): Day? {
         parseDays(raw).firstOrNull { it.date == date }
     } catch (_: Exception) {
         null
+    }
+}
+
+private fun readBaselineGpvMap(ctx: Context): JSONObject {
+    val raw = prefs(ctx).getString(KEY_BASELINE_GPV_MAP, null) ?: return JSONObject()
+    return try {
+        JSONObject(raw)
+    } catch (_: Exception) {
+        JSONObject()
+    }
+}
+
+// Группа ГПВ профиля на начало суток (чтобы при переброске дома посреди суток полоска показывала исходный график дома)
+fun loadBaselineGpvId(ctx: Context, date: LocalDate, profile: AddressProfile): Int {
+    val p = prefs(ctx)
+    if (p.getString(KEY_BASELINE_DATE, null) != date.toString()) return profile.gpvId
+    val map = readBaselineGpvMap(ctx)
+    return if (map.has(profile.id)) map.optInt(profile.id, profile.gpvId) else profile.gpvId
+}
+
+fun clearBaselineGpvId(ctx: Context, profileId: String) {
+    synchronized(scheduleLock) {
+        val map = readBaselineGpvMap(ctx)
+        if (map.has(profileId)) {
+            map.remove(profileId)
+            prefs(ctx).edit().putString(KEY_BASELINE_GPV_MAP, map.toString()).apply()
+        }
     }
 }
 

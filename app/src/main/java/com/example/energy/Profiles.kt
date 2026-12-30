@@ -27,6 +27,8 @@ data class AddressProfile(
     val houseLabel: String = "",
     val gpvId: Int = -1,
     val gpvName: String = "",
+    val preferredGpvId: Int = -1,
+    val preferredGpvName: String = "",
     val gavId: Int = -1,
     val gavName: String = "",
     val intervalMin: Int = 15,
@@ -51,6 +53,8 @@ private fun AddressProfile.toJson(): JSONObject = JSONObject().apply {
     put("house_label", houseLabel)
     put("gpv_id", gpvId)
     put("gpv_name", gpvName)
+    put("preferred_gpv_id", preferredGpvId)
+    put("preferred_gpv_name", preferredGpvName)
     put("gav_id", gavId)
     put("gav_name", gavName)
     put("interval", intervalMin.coerceAtLeast(15))
@@ -67,6 +71,8 @@ private fun parseProfile(o: JSONObject): AddressProfile = AddressProfile(
     houseLabel = o.optString("house_label", ""),
     gpvId = o.optInt("gpv_id", -1),
     gpvName = o.optString("gpv_name", ""),
+    preferredGpvId = o.optInt("preferred_gpv_id", -1),
+    preferredGpvName = o.optString("preferred_gpv_name", ""),
     gavId = o.optInt("gav_id", -1),
     gavName = o.optString("gav_name", ""),
     intervalMin = o.optInt("interval", 15).coerceAtLeast(15),
@@ -151,6 +157,27 @@ fun upsertProfile(ctx: Context, profile: AddressProfile, makeActive: Boolean = t
         saveProfilesLocked(ctx, current, activeId)
         profile
     }
+
+// Атомарно обновляет профиль по id, только если его houseId не изменился (защита от гонки с экраном настроек)
+fun updateProfileIfHouseMatches(
+    ctx: Context,
+    profileId: String,
+    expectedHouseId: Int,
+    transform: (AddressProfile) -> AddressProfile
+): AddressProfile? = synchronized(profileLock) {
+    val current = loadProfiles(ctx).toMutableList()
+    val idx = current.indexOfFirst { it.id == profileId }
+    if (idx < 0) return null
+    val existing = current[idx]
+    if (existing.houseId != expectedHouseId) return null
+    val updated = transform(existing)
+    if (updated != existing) {
+        current[idx] = updated
+        val activeId = prefs(ctx).getString(KEY_ACTIVE_PROFILE, null) ?: current.first().id
+        saveProfilesLocked(ctx, current, activeId)
+    }
+    updated
+}
 
 fun deleteProfile(ctx: Context, profileId: String): AddressProfile = synchronized(profileLock) {
     val current = loadProfiles(ctx).filterNot { it.id == profileId }.toMutableList()

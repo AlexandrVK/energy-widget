@@ -47,7 +47,7 @@ fun drawDial(
     badges: List<String>, warning: String? = null, emergencies: List<Emergency> = emptyList(),
     info: List<String> = emptyList(), mode12: Boolean = false, dark: Boolean = false,
     showHand: Boolean = true, banner: String? = null, bannerColor: Int = 0xFF1565C0.toInt(),
-    baselineDay: Day? = null
+    baselineDay: Day? = null, baselineGpvId: Int = gpvId
 ) {
     val cx = size / 2f
     val cy = size / 2f
@@ -59,11 +59,11 @@ fun drawDial(
     c.drawCircle(cx, cy, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = dialBg })
 
     if (mode12) {
-        drawRings12(c, cx, cy, r, day, baselineDay, gpvId, emRanges, dark)
+        drawRings12(c, cx, cy, r, day, baselineDay, gpvId, baselineGpvId, emRanges, dark)
     } else {
         drawPie24(c, cx, cy, r, day, gpvId, dark)
-        if (baselineDay != null && day != null && gpvId >= 0) {
-            drawChangedRim24(c, cx, cy, r, day, baselineDay, gpvId, dialBg)
+        if (baselineDay != null && day != null && gpvId >= 0 && baselineGpvId >= 0) {
+            drawChangedRim24(c, cx, cy, r, day, baselineDay, gpvId, baselineGpvId, dialBg)
         }
         if (emRanges.isNotEmpty()) {
             drawEmergencies24(c, cx, cy, r, emRanges)
@@ -164,9 +164,9 @@ private fun drawPie24(c: Canvas, cx: Float, cy: Float, r: Float, day: Day?, gpvI
     }
 }
 
-// Тонкая линия по внутреннему краю внешнего радиуса секторов для изменившихся слотов (след алого/розового/жёлтого)
+// Тонкая линия по внутреннему краю внешнего радиуса секторов для изменившихся слотов (след любого исходного цвета начала суток)
 private fun drawChangedRim24(
-    c: Canvas, cx: Float, cy: Float, r: Float, day: Day, baselineDay: Day, gpvId: Int, dialBg: Int
+    c: Canvas, cx: Float, cy: Float, r: Float, day: Day, baselineDay: Day, gpvId: Int, baselineGpvId: Int, dialBg: Int
 ) {
     val rPie = r * DIAL_PIE_24_RATIO
     val lineW = (r * 0.032f).coerceAtLeast(2.5f)
@@ -187,11 +187,11 @@ private fun drawChangedRim24(
         color = dialBg
     }
     for (i in 0 until SLOTS) {
-        val oldSt = baselineDay.statusAt(gpvId, i)
+        val oldSt = baselineDay.statusAt(baselineGpvId, i)
         val curSt = day.statusAt(gpvId, i)
-        if (!oldSt.isOutageSide() || oldSt == curSt) continue
+        if (oldSt == curSt) continue
         val nextSame = i + 1 < SLOTS &&
-            baselineDay.statusAt(gpvId, i + 1) == oldSt &&
+            baselineDay.statusAt(baselineGpvId, i + 1) == oldSt &&
             day.statusAt(gpvId, i + 1) != oldSt
         val start = -90f + i * 7.5f
         val sweep = if (nextSame) 7.7f else 7.5f
@@ -297,18 +297,18 @@ private fun drawRingArc(
 
 // 12 часов: два кольца по 24 получаса (каждый 15°); сектора аварий чуть меньше по внешнему радиусу кольца
 private fun drawRings12(
-    c: Canvas, cx: Float, cy: Float, r: Float, day: Day?, baselineDay: Day?, gpvId: Int,
+    c: Canvas, cx: Float, cy: Float, r: Float, day: Day?, baselineDay: Day?, gpvId: Int, baselineGpvId: Int,
     emRanges: List<Pair<Float, Float>>, dark: Boolean
 ) {
     val textSize = r * 0.085f
-    ring(c, cx, cy, r, r * DIAL_RING_OUTER_OUT, r * DIAL_RING_OUTER_IN, 24, day, baselineDay, gpvId, "12:00–24:00", textSize, emRanges, 720f, 1440f, dark)
-    ring(c, cx, cy, r, r * DIAL_RING_INNER_OUT, r * DIAL_RING_INNER_IN, 0, day, baselineDay, gpvId, "00:00–12:00", textSize, emRanges, 0f, 720f, dark)
+    ring(c, cx, cy, r, r * DIAL_RING_OUTER_OUT, r * DIAL_RING_OUTER_IN, 24, day, baselineDay, gpvId, baselineGpvId, "12:00–24:00", textSize, emRanges, 720f, 1440f, dark)
+    ring(c, cx, cy, r, r * DIAL_RING_INNER_OUT, r * DIAL_RING_INNER_IN, 0, day, baselineDay, gpvId, baselineGpvId, "00:00–12:00", textSize, emRanges, 0f, 720f, dark)
 }
 
 // Кольцо: сектора от rIn до rOut, внутри фон циферблата. offset — первый получас кольца.
 private fun ring(
     c: Canvas, cx: Float, cy: Float, rDial: Float, rOut: Float, rIn: Float, offset: Int,
-    day: Day?, baselineDay: Day?, gpvId: Int, label: String, textSize: Float,
+    day: Day?, baselineDay: Day?, gpvId: Int, baselineGpvId: Int, label: String, textSize: Float,
     emRanges: List<Pair<Float, Float>>, minStart: Float, minEnd: Float, dark: Boolean
 ) {
     val box = RectF(cx - rOut, cy - rOut, cx + rOut, cy + rOut)
@@ -320,7 +320,7 @@ private fun ring(
     val innerBg = if (dark) 0xFF1E1E1E.toInt() else Color.WHITE
     c.drawCircle(cx, cy, rIn, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = innerBg })
 
-    if (baselineDay != null && day != null && gpvId >= 0) {
+    if (baselineDay != null && day != null && gpvId >= 0 && baselineGpvId >= 0) {
         val lineW = (rDial * 0.026f).coerceAtLeast(2f)
         val sepW = (rDial * 0.005f).coerceAtLeast(1f)
         val rLine = rOut - lineW / 2f
@@ -340,11 +340,11 @@ private fun ring(
         }
         for (k in 0 until 24) {
             val slot = offset + k
-            val oldSt = baselineDay.statusAt(gpvId, slot)
+            val oldSt = baselineDay.statusAt(baselineGpvId, slot)
             val curSt = day.statusAt(gpvId, slot)
-            if (!oldSt.isOutageSide() || oldSt == curSt) continue
+            if (oldSt == curSt) continue
             val nextSame = k + 1 < 24 &&
-                baselineDay.statusAt(gpvId, slot + 1) == oldSt &&
+                baselineDay.statusAt(baselineGpvId, slot + 1) == oldSt &&
                 day.statusAt(gpvId, slot + 1) != oldSt
             val start = -90f + k * 15f
             val sweep = if (nextSame) 15.2f else 15f

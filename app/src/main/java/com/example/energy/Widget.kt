@@ -485,7 +485,8 @@ fun renderWidget(ctx: Context, mgr: AppWidgetManager, id: Int) {
             info = infoLines(ctx, p),
             mode12 = p.mode12,
             dark = isDarkTheme(ctx, p.theme),
-            baselineDay = today?.let { loadBaselineDay(ctx, it.date) }
+            baselineDay = today?.let { loadBaselineDay(ctx, it.date) },
+            baselineGpvId = today?.let { loadBaselineGpvId(ctx, it.date, p) } ?: p.gpvId
         )
     }
 

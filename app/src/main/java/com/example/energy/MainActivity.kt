@@ -32,6 +32,7 @@ import kotlin.math.sqrt
 class DialView(ctx: Context) : View(ctx) {
     var day: Day? = null
     var baselineDay: Day? = null
+    var baselineGpvId = -1
     var mode12 = false
     var dark = false
     var gpvId = -1
@@ -74,7 +75,8 @@ class DialView(ctx: Context) : View(ctx) {
             dark = dark,
             showHand = showHand,
             banner = banner,
-            baselineDay = baselineDay
+            baselineDay = baselineDay,
+            baselineGpvId = baselineGpvId
         )
     }
 
@@ -795,6 +797,7 @@ class MainActivity : Activity() {
             val ok = if (needsScheduleRefresh(appCtx)) {
                 refreshSchedule(appCtx)
             } else {
+                refreshProfileQueues(appCtx, chosen.id)
                 refreshEmergency(appCtx, chosen.houseId)
             }
             if (ok) cancelCatchup(appCtx) else refreshWhenOnline(appCtx)
@@ -833,6 +836,7 @@ class MainActivity : Activity() {
         if (showingForecast && tomorrow != null) {
             dial.day = tomorrow
             dial.baselineDay = null
+            dial.baselineGpvId = -1
             dial.gpvId = p.gpvId
             dial.badges = emptyList()
             dial.warning = null
@@ -858,6 +862,7 @@ class MainActivity : Activity() {
             }
             dial.day = today
             dial.baselineDay = today?.let { loadBaselineDay(this, it.date) }
+            dial.baselineGpvId = today?.let { loadBaselineGpvId(this, it.date, p) } ?: p.gpvId
             dial.gpvId = p.gpvId
             dial.badges = badgesFor(today, now, p)
             dial.warning = warn

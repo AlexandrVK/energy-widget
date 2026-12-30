@@ -77,31 +77,41 @@ fun soundTitle(ctx: Context, uriStr: String): String {
 private fun alertStatus(status: PowerStatus): PowerStatus =
     if (status == PowerStatus.POSSIBLE_ON) PowerStatus.POWER_ON else status
 
-private fun dayDiffersForQueues(oldDay: Day, newDay: Day, queues: List<Int>): Boolean =
-    queues.any { q ->
-        (0 until SLOTS).any { slot ->
-            alertStatus(oldDay.statusAt(q, slot)) != alertStatus(newDay.statusAt(q, slot))
-        }
+private fun queueSeriesDiffers(oldDay: Day, oldQueueId: Int, newDay: Day, newQueueId: Int): Boolean {
+    if (oldQueueId < 0 && newQueueId < 0) return false
+    return (0 until SLOTS).any { slot ->
+        val oldSt = if (oldQueueId >= 0) oldDay.statusAt(oldQueueId, slot) else PowerStatus.POWER_ON
+        val newSt = if (newQueueId >= 0) newDay.statusAt(newQueueId, slot) else PowerStatus.POWER_ON
+        alertStatus(oldSt) != alertStatus(newSt)
     }
+}
+
+private fun dayDiffersForProfile(
+    oldDay: Day,
+    newDay: Day,
+    oldProfile: AddressProfile,
+    newProfile: AddressProfile
+): Boolean =
+    queueSeriesDiffers(oldDay, oldProfile.gpvId, newDay, newProfile.gpvId) ||
+        queueSeriesDiffers(oldDay, oldProfile.gavId, newDay, newProfile.gavId)
 
 // Определяет, какой звуковой сигнал нужен после обновления расписания:
 // - FORECAST_APPEARED (3 раза): впервые появился прогноз на завтра (для новой даты)
-// - CHANGED (1 раз): изменился уже имевшийся прогноз на завтра или график на текущие сутки
+// - CHANGED (1 раз): изменился уже имевшийся прогноз на завтра или график на текущие сутки (в т.ч. при переброске группы дома)
 // - NONE: первая загрузка, смена суток без нового прогноза, адрес не выбран или изменений нет
 fun detectScheduleAlert(
     oldDays: List<Day>,
     newDays: List<Day>,
     prevFetchedAt: Long,
     nowMs: Long,
-    profile: AddressProfile,
-    lastNotifiedForecastDate: String?
+    oldProfile: AddressProfile,
+    newProfile: AddressProfile = oldProfile,
+    lastNotifiedForecastDate: String? = null
 ): ScheduleAlertKind {
     if (prevFetchedAt <= 0L) return ScheduleAlertKind.NONE
-    val queues = buildList {
-        if (profile.gpvId >= 0) add(profile.gpvId)
-        if (profile.gavId >= 0) add(profile.gavId)
-    }
-    if (queues.isEmpty()) return ScheduleAlertKind.NONE
+    val hasAnyQueue = oldProfile.gpvId >= 0 || oldProfile.gavId >= 0 ||
+        newProfile.gpvId >= 0 || newProfile.gavId >= 0
+    if (!hasAnyQueue) return ScheduleAlertKind.NONE
 
     val oldTomorrow = tomorrowDay(oldDays, nowMs)
     val newTomorrow = tomorrowDay(newDays, nowMs)
@@ -113,7 +123,7 @@ fun detectScheduleAlert(
     }
 
     if (oldTomorrow != null && newTomorrow != null &&
-        dayDiffersForQueues(oldTomorrow, newTomorrow, queues)
+        dayDiffersForProfile(oldTomorrow, newTomorrow, oldProfile, newProfile)
     ) {
         return ScheduleAlertKind.CHANGED
     }
@@ -125,7 +135,7 @@ fun detectScheduleAlert(
     val oldToday = currentDay(oldDays, nowMs) ?: return ScheduleAlertKind.NONE
     val newToday = currentDay(newDays, nowMs) ?: return ScheduleAlertKind.NONE
 
-    return if (dayDiffersForQueues(oldToday, newToday, queues)) {
+    return if (dayDiffersForProfile(oldToday, newToday, oldProfile, newProfile)) {
         ScheduleAlertKind.CHANGED
     } else {
         ScheduleAlertKind.NONE

@@ -45,6 +45,12 @@ class SettingsActivity : Activity() {
     private var loadedStreet = -1
     private var addressLoaded = false
     private var addressReqId = 0
+    private var queueReqId = 0
+    private var loadedHouseQueuesId = -1
+    private var loadedHouseQueues: AddressQueues? = null
+    private var preferredGpvOptions: List<Named?> = listOf(null)
+    private var selectedPreferredGpv: Named? = null
+    private var updatingPreferredSpinner = false
     private var saving = false
     private var appliedDark = false
     private var selectedSoundUri = ""
@@ -63,6 +69,8 @@ class SettingsActivity : Activity() {
     private lateinit var streetSearch: AutoCompleteTextView
     private lateinit var houseSearch: AutoCompleteTextView
     private lateinit var currentLabel: TextView
+    private lateinit var preferredGpvRow: LinearLayout
+    private lateinit var preferredGpvSp: Spinner
     private lateinit var countdownSwitch: Switch
     private lateinit var soundSwitch: Switch
     private lateinit var soundPickBtn: Button
@@ -169,6 +177,19 @@ class SettingsActivity : Activity() {
         }
         root.addView(currentLabel)
 
+        preferredGpvRow = row(root).apply { visibility = View.GONE }
+        preferredGpvRow.addView(rowLabel("Предпочтительная ГПВ"), weightedBy(1f))
+        preferredGpvSp = Spinner(this)
+        preferredGpvSp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                if (updatingPreferredSpinner) return
+                selectedPreferredGpv = preferredGpvOptions.getOrNull(pos)
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        preferredGpvRow.addView(preferredGpvSp, weightedBy(1f))
+
         root.addView(sectionLabel("Обратный отсчёт"))
 
         val countdownToggleRow = row(root)
@@ -235,13 +256,27 @@ class SettingsActivity : Activity() {
             if (n.id != loadedCity) {
                 loadedCity = n.id
                 loadedStreet = -1
+                loadedHouseQueuesId = -1
+                loadedHouseQueues = null
+                refreshPreferredGpvSpinner()
                 loadStreets(n.id)
             }
         }
         onSelect(streetSearch) { n ->
             if (n.id != loadedStreet) {
                 loadedStreet = n.id
+                loadedHouseQueuesId = -1
+                loadedHouseQueues = null
+                refreshPreferredGpvSpinner()
                 loadHouses(n.id)
+            }
+        }
+        onSelect(houseSearch) { n ->
+            if (n.id != loadedHouseQueuesId) {
+                if (n.id != editing.houseId) {
+                    selectedPreferredGpv = null
+                }
+                loadHouseQueuesPreview(n.id)
             }
         }
 
@@ -398,8 +433,74 @@ class SettingsActivity : Activity() {
         themeSp.setSelection(themeModes.indexOf(p.theme).coerceAtLeast(0))
         intervalSp.setSelection(intervals.indexOf(p.intervalMin).coerceAtLeast(0))
         modeSp.setSelection(if (p.mode12) 1 else 0)
+        selectedPreferredGpv = if (p.preferredGpvId >= 0) {
+            Named(p.preferredGpvId, p.preferredGpvName.ifEmpty { "#${p.preferredGpvId}" })
+        } else {
+            null
+        }
+        loadedHouseQueuesId = -1
+        loadedHouseQueues = null
+        queueReqId++
         renderCurrent(p)
+        refreshPreferredGpvSpinner()
+        if (p.houseId >= 0) {
+            loadHouseQueuesPreview(p.houseId)
+        }
         deleteProfileBtn.isEnabled = isNewProfile || profiles.size > 1
+    }
+
+    private fun loadHouseQueuesPreview(houseId: Int) {
+        val reqId = ++queueReqId
+        loadedHouseQueuesId = houseId
+        loadedHouseQueues = null
+        Thread {
+            val q = try {
+                fetchAddressQueues(houseId)
+            } catch (_: Exception) {
+                null
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || reqId != queueReqId) return@runOnUiThread
+                loadedHouseQueues = q
+                if (q != null && selectedPreferredGpv != null) {
+                    q.gpvQueues.firstOrNull { it.id == selectedPreferredGpv!!.id }?.let { fresh ->
+                        selectedPreferredGpv = fresh
+                    }
+                }
+                refreshPreferredGpvSpinner()
+            }
+        }.start()
+    }
+
+    private fun refreshPreferredGpvSpinner() {
+        val available = loadedHouseQueues?.gpvQueues.orEmpty()
+        val pref = selectedPreferredGpv
+        val shouldShow = available.size > 1 || pref != null
+        preferredGpvRow.visibility = if (shouldShow) View.VISIBLE else View.GONE
+        if (!shouldShow) return
+
+        val options = ArrayList<Named?>()
+        val labels = ArrayList<String>()
+        options.add(null)
+        labels.add("Нет (авто)")
+        available.forEach { q ->
+            options.add(q)
+            labels.add(q.name)
+        }
+        if (pref != null && available.none { it.id == pref.id }) {
+            options.add(pref)
+            val suffix = if (loadedHouseQueues != null) " (сейчас нет у дома)" else ""
+            labels.add("${pref.name}$suffix")
+        }
+
+        preferredGpvOptions = options
+        val selIdx = if (pref == null) 0 else options.indexOfFirst { it?.id == pref.id }.coerceAtLeast(0)
+        updatingPreferredSpinner = true
+        preferredGpvSp.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item, labels
+        )
+        preferredGpvSp.setSelection(selIdx, false)
+        updatingPreferredSpinner = false
     }
 
     private fun selectExistingProfile(selected: AddressProfile) {
@@ -442,6 +543,7 @@ class SettingsActivity : Activity() {
             .setTitle("Удалить профиль?")
             .setMessage("Профиль «${target.displayName()}» будет удалён.")
             .setPositiveButton("Удалить") { _, _ ->
+                clearBaselineGpvId(this, target.id)
                 val next = deleteProfile(this, target.id)
                 profiles = loadProfiles(this)
                 editing = next
@@ -457,6 +559,7 @@ class SettingsActivity : Activity() {
                     val ok = if (needsScheduleRefresh(appCtx)) {
                         refreshSchedule(appCtx)
                     } else {
+                        refreshProfileQueues(appCtx, next.id)
                         refreshEmergency(appCtx, next.houseId)
                     }
                     if (ok) cancelCatchup(appCtx) else refreshWhenOnline(appCtx)
@@ -486,7 +589,13 @@ class SettingsActivity : Activity() {
         } else {
             val gpv = p.gpvName.ifEmpty { "—" }
             val gav = p.gavName.ifEmpty { "—" }
-            currentLabel.text = "Адрес: ${p.houseLabel}\nГПВ $gpv · ГАВ $gav"
+            val prefPart = if (p.preferredGpvId >= 0) {
+                val pName = p.preferredGpvName.ifEmpty { "#${p.preferredGpvId}" }
+                " (предпочт.: $pName)"
+            } else {
+                ""
+            }
+            currentLabel.text = "Адрес: ${p.houseLabel}\nГПВ $gpv$prefPart · ГАВ $gav"
         }
     }
 
@@ -651,6 +760,8 @@ class SettingsActivity : Activity() {
         if (!addressLoaded && editing.houseId >= 0) {
             val updated = editing.copy(
                 name = profileName,
+                preferredGpvId = selectedPreferredGpv?.id ?: -1,
+                preferredGpvName = selectedPreferredGpv?.name ?: "",
                 intervalMin = intervalMin,
                 mode12 = mode12,
                 theme = theme
@@ -662,6 +773,7 @@ class SettingsActivity : Activity() {
 
         // Дом не выбран — адрес сбрасывается, остальные настройки профиля сохраняются
         if (house == null) {
+            clearBaselineGpvId(this, editing.id)
             val updated = editing.copy(
                 name = profileName,
                 cityId = -1,
@@ -670,6 +782,8 @@ class SettingsActivity : Activity() {
                 houseLabel = "",
                 gpvId = -1,
                 gpvName = "",
+                preferredGpvId = -1,
+                preferredGpvName = "",
                 gavId = -1,
                 gavName = "",
                 intervalMin = intervalMin,
@@ -687,18 +801,33 @@ class SettingsActivity : Activity() {
         val label = if (street != null) "${street.name}, ${house.name}" else house.name
 
         if (!changedHouse) {
-            val updated = editing.copy(
+            var updated = editing.copy(
                 name = profileName,
                 cityId = cityId,
                 streetId = streetId,
                 houseId = house.id,
                 houseLabel = label,
+                preferredGpvId = selectedPreferredGpv?.id ?: -1,
+                preferredGpvName = selectedPreferredGpv?.name ?: "",
                 intervalMin = intervalMin,
                 mode12 = mode12,
                 theme = theme
             )
+            val cachedQ = if (loadedHouseQueuesId == house.id) loadedHouseQueues else null
+            if (cachedQ != null) {
+                updated = applyAddressQueues(updated, cachedQ)
+            }
             upsertProfile(this, updated, makeActive = true)
             finishSave(updated)
+            return
+        }
+
+        val preloadedQ = if (loadedHouseQueuesId == house.id) loadedHouseQueues else null
+        if (preloadedQ != null) {
+            saveNewHouseWithQueues(
+                profileName, cityId, streetId, house.id, label,
+                intervalMin, mode12, theme, preloadedQ, selectedPreferredGpv
+            )
             return
         }
 
@@ -720,26 +849,62 @@ class SettingsActivity : Activity() {
 
                 if (q == null) {
                     toast("Не удалось определить ГПВ по адресу, нажмите «Сохранить» ещё раз")
+                } else if (q.gpvQueues.size > 1) {
+                    val items = arrayOf("Нет (авто: ${q.gpvQueues.first().name})") +
+                        q.gpvQueues.map { "Предпочтительная ГПВ ${it.name}" }.toTypedArray()
+                    AlertDialog.Builder(this)
+                        .setTitle("У дома несколько групп ГПВ")
+                        .setItems(items) { _, which ->
+                            val pref = if (which == 0) null else q.gpvQueues[which - 1]
+                            saveNewHouseWithQueues(
+                                profileName, cityId, streetId, house.id, label,
+                                intervalMin, mode12, theme, q, pref
+                            )
+                        }
+                        .setNegativeButton("Отмена", null)
+                        .show()
                 } else {
-                    val updated = editing.copy(
-                        name = profileName,
-                        cityId = cityId,
-                        streetId = streetId,
-                        houseId = house.id,
-                        houseLabel = label,
-                        gpvId = q.gpvId ?: -1,
-                        gpvName = q.gpvName ?: "",
-                        gavId = q.gavId ?: -1,
-                        gavName = q.gavName ?: "",
-                        intervalMin = intervalMin,
-                        mode12 = mode12,
-                        theme = theme
+                    saveNewHouseWithQueues(
+                        profileName, cityId, streetId, house.id, label,
+                        intervalMin, mode12, theme, q, null
                     )
-                    upsertProfile(this, updated, makeActive = true)
-                    finishSave(updated)
                 }
             }
         }.start()
+    }
+
+    private fun saveNewHouseWithQueues(
+        profileName: String,
+        cityId: Int,
+        streetId: Int,
+        houseId: Int,
+        label: String,
+        intervalMin: Int,
+        mode12: Boolean,
+        theme: ThemeMode,
+        queues: AddressQueues,
+        preferredGpv: Named?
+    ) {
+        clearBaselineGpvId(this, editing.id)
+        val base = editing.copy(
+            name = profileName,
+            cityId = cityId,
+            streetId = streetId,
+            houseId = houseId,
+            houseLabel = label,
+            gpvId = -1,
+            gpvName = "",
+            preferredGpvId = preferredGpv?.id ?: -1,
+            preferredGpvName = preferredGpv?.name ?: "",
+            gavId = -1,
+            gavName = "",
+            intervalMin = intervalMin,
+            mode12 = mode12,
+            theme = theme
+        )
+        val updated = applyAddressQueues(base, queues)
+        upsertProfile(this, updated, makeActive = true)
+        finishSave(updated)
     }
 
     private fun finishSave(saved: AddressProfile) {
@@ -753,6 +918,7 @@ class SettingsActivity : Activity() {
             val ok = if (needsScheduleRefresh(appCtx)) {
                 refreshSchedule(appCtx)
             } else {
+                refreshProfileQueues(appCtx, saved.id)
                 refreshEmergency(appCtx, saved.houseId)
             }
             if (ok) cancelCatchup(appCtx) else refreshWhenOnline(appCtx)
